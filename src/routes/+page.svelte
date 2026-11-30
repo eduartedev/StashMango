@@ -15,6 +15,7 @@
   import { defaultTemplates, fillTemplate, insertToken, normalizeTemplates, sampleVars, templateKinds, templateTokens, templateVars, wrapToken } from "$lib/commitTemplates.js";
   import { settingsNav, settingsSectionOr } from "$lib/settingsNav.js";
   import { defaultPreferences, normalizePreferences, branchVisibilityOptions, descriptionVisibilityOptions, groupColorOptions } from "$lib/preferences.js";
+  import { avatarUrl, authorInitials } from "$lib/avatars.js";
   import { emptyServiceSaved, emptyServiceTokens, gitHadTokenNotice, services, tokenPage } from "$lib/services.js";
   import { defaultRepoLive, gitHooksDoc } from "$lib/gitHooks.js";
   import { BUSY_DELAY_MS, ERROR_MS, NOTICE_MS } from "$lib/flash.js";
@@ -57,6 +58,9 @@
   let message = $state("");
   let profile = $state(null);
   let profiles = $state({ profiles: [], repos: [] });
+  let profileMenuOpen = $state(false);
+  let profileAvatar = $derived(profile ? avatarUrl(profile) : null);
+  let profileInitials = $derived(authorInitials(profile?.name || profile?.label || "?"));
   let conflict = $state(null);
   let remote = $state("");
   let passphrase = $state("");
@@ -661,6 +665,28 @@
     if (screen === "settings") fail(loadSettings);
   }
 
+  function pickProfile(value) {
+    profileMenuOpen = false;
+    if (value === "new") {
+      settingsSection = "perfiles";
+      openSettings();
+      return;
+    }
+    fail(() => call("set_repo_profile", { profileId: value }).then(() => call("active_profile")).then((val) => profile = val));
+  }
+
+  $effect(() => {
+    if (!profileMenuOpen) return;
+    const onKey = (event) => { if (event.key === "Escape") profileMenuOpen = false; };
+    const onDown = (event) => { if (!event.target.closest?.(".profile-menu")) profileMenuOpen = false; };
+    window.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onDown);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onDown);
+    };
+  });
+
   function startProfile() {
     profileForm = { id: crypto.randomUUID(), label: "", name: "", email: "" };
     blankTokens();
@@ -1068,21 +1094,45 @@
       </div>
     {/if}
     <div class="profile-selector">
-      <select aria-label="Perfil de git" onchange={(event) => {
-        const value = event.target.value;
-        if (value === "new") {
-          settingsSection = "perfiles";
-          openSettings();
-          event.target.value = profile?.id || "";
-          return;
-        }
-        fail(() => call("set_repo_profile", { profileId: value || null }).then(() => call("active_profile")).then((val) => profile = val));
-      }}>
-        <option value="new">Agregar perfil</option>
-        {#each profiles.profiles as item}
-          <option value={item.id} selected={profile?.id === item.id}>{item.label}</option>
-        {/each}
-      </select>
+      <div class="profile-menu">
+        <button
+          class="profile-current"
+          type="button"
+          aria-haspopup="listbox"
+          aria-expanded={profileMenuOpen}
+          onclick={() => (profileMenuOpen = !profileMenuOpen)}
+        >
+          {#if profileAvatar}
+            <img class="profile-avatar" src={profileAvatar} alt="" loading="lazy" onerror={(e) => (e.currentTarget.style.display = "none")} />
+          {:else}
+            <span class="profile-avatar-fallback">{profileInitials}</span>
+          {/if}
+          <span class="profile-label">{profile?.label || "Perfil"}</span>
+          <span class="profile-caret">{profileMenuOpen ? "▴" : "▾"}</span>
+        </button>
+        {#if profileMenuOpen}
+          <div class="profile-options" role="listbox" aria-label="Perfil de git">
+            <button type="button" role="option" onclick={() => pickProfile("new")}>Agregar perfil</button>
+            {#each profiles.profiles as item (item.id)}
+              {@const avatar = avatarUrl(item)}
+              <button
+                type="button"
+                role="option"
+                aria-selected={profile?.id === item.id}
+                class:active={profile?.id === item.id}
+                onclick={() => pickProfile(item.id)}
+              >
+                {#if avatar}
+                  <img class="profile-avatar" src={avatar} alt="" loading="lazy" onerror={(e) => (e.currentTarget.style.display = "none")} />
+                {:else}
+                  <span class="profile-avatar-fallback">{authorInitials(item.name || item.label)}</span>
+                {/if}
+                <span>{item.label}</span>
+              </button>
+            {/each}
+          </div>
+        {/if}
+      </div>
     </div>
   </header>
   <header class="top-tertiary">
