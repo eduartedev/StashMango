@@ -2308,6 +2308,17 @@ h1 { font-size: 48px; line-height: 0.95; letter-spacing: -0.03em; margin-bottom:
 }
 .modal p { margin-top: 0; }
 .modal .actions { display: flex; gap: 8px; justify-content: flex-end; }
+.modal-input {
+  width: 100%;
+  box-sizing: border-box;
+  margin: 10px 0 4px;
+}
+.modal textarea.modal-input {
+  font-family: "Fragment Mono", monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+}
 .log-modal { width: min(760px, calc(100% - 32px)); }
 .log-text {
   margin: 8px 0 12px;

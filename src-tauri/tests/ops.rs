@@ -490,6 +490,51 @@ fn reset_hard_can_return() {
 }
 
 #[test]
+fn amend_message_head_and_body() {
+    let (git, dir) = repo();
+    commit_file(&git, dir.path(), "a.txt", "uno\n", "primero");
+    let sha = ops::head_sha(&git, dir.path()).unwrap();
+    ops::amend_message(&git, dir.path(), &sha, "primero\n\nCo-authored-by: Ana <ana@example.com>\n").unwrap();
+    let head = ops::head_sha(&git, dir.path()).unwrap();
+    let msg = ops::commit_message(&git, dir.path(), &head).unwrap();
+    assert!(msg.contains("primero"), "{msg}");
+    assert!(msg.contains("Co-authored-by: Ana <ana@example.com>"), "{msg}");
+    assert!(ops::amend_message(&git, dir.path(), &sha, "   \n").is_err());
+}
+
+#[test]
+fn amend_message_rewords_ancestors() {
+    let (git, dir) = repo();
+    commit_file(&git, dir.path(), "a.txt", "uno\n", "primero");
+    let first = ops::head_sha(&git, dir.path()).unwrap();
+    commit_file(&git, dir.path(), "a.txt", "dos\n", "segundo");
+    fs::write(dir.path().join("sucio.txt"), "x\n").unwrap();
+    assert!(ops::amend_message(&git, dir.path(), &first, "primero reescrito").is_err());
+    fs::remove_file(dir.path().join("sucio.txt")).unwrap();
+    ops::amend_message(&git, dir.path(), &first, "primero reescrito").unwrap();
+    let log = gitrun::run_ok(&git, dir.path(), &["log", "--format=%s"], &[], None).unwrap();
+    let text = log.text();
+    let subjects: Vec<&str> = text.lines().collect();
+    assert!(subjects.contains(&"primero reescrito"), "{subjects:?}");
+    assert!(subjects.contains(&"segundo"), "{subjects:?}");
+    assert!(!subjects.contains(&"primero"), "{subjects:?}");
+    assert_eq!(fs::read_to_string(dir.path().join("a.txt")).unwrap(), "dos\n");
+}
+
+#[test]
+fn amend_message_rejects_foreign_commit() {
+    let (git, dir) = repo();
+    commit_file(&git, dir.path(), "a.txt", "uno\n", "init");
+    run(&git, dir.path(), &["branch", "feature"]);
+    run(&git, dir.path(), &["switch", "feature"]);
+    commit_file(&git, dir.path(), "b.txt", "feat\n", "feat");
+    let foreign = ops::head_sha(&git, dir.path()).unwrap();
+    run(&git, dir.path(), &["switch", "main"]);
+    commit_file(&git, dir.path(), "c.txt", "main\n", "en main");
+    assert!(ops::amend_message(&git, dir.path(), &foreign, "otro").is_err());
+}
+
+#[test]
 fn log_page_reads_history() {
     let (git, dir) = repo();
     commit_file(&git, dir.path(), "a.txt", "uno\n", "primero");

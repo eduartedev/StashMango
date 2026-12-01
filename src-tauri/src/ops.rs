@@ -1716,6 +1716,58 @@ pub fn commit_files(git: &Path, root: &Path, sha: &str) -> Result<Vec<String>, S
     Ok(out.text().lines().map(|l| l.to_string()).filter(|l| !l.is_empty()).collect())
 }
 
+pub fn commit_message(git: &Path, root: &Path, sha: &str) -> Result<String, String> {
+    check_sha(sha)?;
+    let out = gitrun::run_ok(git, root, &["log", "-1", "--format=%B", sha], &[], None)?;
+    Ok(out.text())
+}
+
+pub fn amend_message(git: &Path, root: &Path, sha: &str, message: &str) -> Result<(), String> {
+    check_sha(sha)?;
+    if message.trim().is_empty() {
+        return Err("El mensaje no puede estar vacío.".into());
+    }
+    if message.contains('\0') {
+        return Err("El mensaje no es válido.".into());
+    }
+    let target = gitrun::run_ok(git, root, &["rev-parse", sha], &[], None)?
+        .text()
+        .trim()
+        .to_string();
+    if target == head_sha(git, root)? {
+        if status(git, root)?.iter().any(|f| f.staged || f.conflict) {
+            return Err("Hay cambios preparados; sácalos del stage antes de enmendar.".into());
+        }
+        gitrun::run_ok(git, root, &["commit", "--amend", "-F", "-"], &[], Some(message.as_bytes()))?;
+        return Ok(());
+    }
+    let anc = gitrun::run(git, root, &["merge-base", "--is-ancestor", &target, "HEAD"], &[], None)?;
+    if !anc.ok() {
+        return Err("Ese commit no pertenece a la rama actual.".into());
+    }
+    if !status(git, root)?.is_empty() {
+        return Err("Guarda o stashea tus cambios antes de reescribir el historial.".into());
+    }
+    let range = format!("{target}..HEAD");
+    let merges = gitrun::run_ok(git, root, &["rev-list", "--min-parents=2", &range], &[], None)?;
+    if !merges.text().trim().is_empty() {
+        return Err("Hay merges después de ese commit; no se puede reescribir el mensaje.".into());
+    }
+    let list = gitrun::run_ok(git, root, &["rev-list", "--reverse", &range], &[], None)?;
+    let descendants: Vec<String> = list
+        .text()
+        .lines()
+        .map(|l| l.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect();
+    gitrun::run_ok(git, root, &["reset", "--hard", &target], &[], None)?;
+    gitrun::run_ok(git, root, &["commit", "--amend", "-F", "-"], &[], Some(message.as_bytes()))?;
+    for sha in descendants {
+        gitrun::run_ok(git, root, &["cherry-pick", &sha], &[], None)?;
+    }
+    Ok(())
+}
+
 pub fn push_command_args(helper: &Path) -> Vec<String> {
     vec![
         "-c".into(),

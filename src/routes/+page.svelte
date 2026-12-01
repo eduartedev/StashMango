@@ -22,6 +22,7 @@
   import { branchStamp, keepLog, restoreLog, shouldReloadLog } from "$lib/commitCache.js";
   import { assertClone, cloneNameFromUrl, joinDest } from "$lib/startRepo.js";
   import { stashRefOk, stashRows } from "$lib/stashList.js";
+  import { parseCoAuthors } from "$lib/coAuthors.js";
   import { diffHunks, lineKind, stageableIndex } from "$lib/diffHunks.js";
   import { canStagePreview, previewImageSrc, previewKicker } from "$lib/previewFile.js";
   import { fileFolder, fileName, groupWorkFiles } from "$lib/workFiles.js";
@@ -55,6 +56,8 @@
   let selected = $state(null);
   let selectedAvatar = $derived(selected ? avatarUrl(selected) : null);
   let files = $state([]);
+  let commitMessage = $state("");
+  let coAuthors = $derived(parseCoAuthors(commitMessage));
   let diff = $state(null);
   let message = $state("");
   let profile = $state(null);
@@ -341,11 +344,32 @@
     selected = commit;
     conflict = null;
     diff = null;
+    commitMessage = "";
     files = commit.pending
       ? commit.pendingCurrent === false
         ? []
         : (info?.files || []).map((file) => file.path)
       : await call("commit_files", { sha: commit.id });
+    if (!commit.pending && !commit.stash) {
+      commitMessage = await call("commit_message", { sha: commit.id }).catch(() => "");
+    }
+  }
+
+  function editCommitMessage() {
+    const commit = selected;
+    if (!commit || commit.pending || commit.stash) return;
+    ask(
+      `Mensaje del commit ${commit.id.slice(0, 7)}.`,
+      async (text) => {
+        const next = String(text || "");
+        if (!next.trim() || next.trim() === commitMessage.trim()) return;
+        await call("amend_message", { sha: commit.id, message: next });
+        commitMessage = "";
+        selected = null;
+        await loadRepo();
+      },
+      { kind: "area", value: commitMessage || commit.summary },
+    );
   }
 
   function previewWorkFile(path) {
@@ -388,8 +412,8 @@
     await stageLine(hunk, pick);
   }
 
-  function ask(text, action) {
-    modal = { text, action };
+  function ask(text, action, opts = {}) {
+    modal = { text, action, kind: opts.kind || "", value: opts.value || "" };
   }
 
   function workVars(extra = {}) {
@@ -524,7 +548,7 @@
         if (!name.trim()) return;
         await call("create_tag", { name: name.trim(), message: null });
         await loadRepo();
-      });
+      }, { kind: "text" });
       return;
     }
     if (id === "copy-hash") {
@@ -603,7 +627,7 @@
         if (!name.trim()) return;
         await call("create_tag", { name: name.trim(), message: null });
         await loadRepo();
-      });
+      }, { kind: "text" });
     } else if (id === "fetch" || id === "pull" || id === "push") {
       fail(() => call("network", { action: id, passphrase: passphrase || null }).then(loadRepo));
     }
@@ -2038,6 +2062,9 @@
                 {/if}
                 {selected.pending ? (selected.pendingCurrent === false ? selected.pendingLabel : "directorio de trabajo") : `${selected.author}${selected.refs ? ` · ${selected.refs}` : ""}`}
               </p>
+              {#each coAuthors as coAuthor (coAuthor)}
+                <p class="muted commit-meta">Co-autor: {coAuthor}</p>
+              {/each}
               {#if files.length}
                 <div class="work-list">
                   {#each files as file (file)}
@@ -2052,6 +2079,9 @@
               {/if}
               {#if !selected.pending}
               <div class="commit-actions">
+                {#if !selected.stash}
+                <button type="button" onclick={editCommitMessage}>Editar mensaje</button>
+                {/if}
                 <button type="button" class="danger" onclick={() => ask(`Reset hard a ${selected.id.slice(0, 7)}. El trabajo sin commit se pierde. Puedes volver al commit anterior en esta sesión.`, async () => { await call("reset_hard", { target: selected.id, confirm: true }); await loadRepo(); })}>Reset hard</button>
                 <button type="button" onclick={() => fail(async () => { await call("undo_reset"); await loadRepo(); })}>Volver</button>
               </div>
@@ -2100,9 +2130,14 @@
       <div class="modal">
         <p class="kicker">Confirmar</p>
         <p>{modal.text}</p>
+        {#if modal.kind === "area"}
+          <textarea class="modal-input" rows="8" bind:value={modal.value}></textarea>
+        {:else if modal.kind}
+          <input class="modal-input" bind:value={modal.value} />
+        {/if}
         <div class="actions">
           <button onclick={() => (modal = null)}>Cancelar</button>
-          <button class="primary" onclick={() => { const action = modal.action; modal = null; fail(action); }}>Confirmar</button>
+          <button class="primary" onclick={() => { const m = modal; modal = null; fail(() => m.action(m.kind ? m.value : undefined)); }}>Confirmar</button>
         </div>
       </div>
     </div>

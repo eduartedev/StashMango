@@ -123,8 +123,8 @@ fn preferences() -> Result<store::Preferences, String> {
 }
 
 #[tauri::command]
-fn save_preferences(prefs: store::Preferences) -> Result<store::Preferences, String> {
-    store::save_preferences(&prefs)
+fn save_preferences(preferences: store::Preferences) -> Result<store::Preferences, String> {
+    store::save_preferences(&preferences)
 }
 
 #[tauri::command]
@@ -546,6 +546,18 @@ fn commit_files(state: State<AppState>, sha: String) -> Result<Vec<String>, Stri
 }
 
 #[tauri::command]
+fn commit_message(state: State<AppState>, sha: String) -> Result<String, String> {
+    let root = repo_path(&state)?;
+    ops::commit_message(&state.git.bin, &root, &sha)
+}
+
+#[tauri::command]
+fn amend_message(state: State<AppState>, sha: String, message: String) -> Result<(), String> {
+    let root = repo_path(&state)?;
+    ops::amend_message(&state.git.bin, &root, &sha, &message)
+}
+
+#[tauri::command]
 fn set_external_git(enabled: bool) -> Result<(), String> {
     #[cfg(windows)]
     {
@@ -691,6 +703,8 @@ pub fn run() {
             open_external,
             mergetool,
             commit_files,
+            commit_message,
+            amend_message,
             set_external_git
         ])
         .run(tauri::generate_context!())
