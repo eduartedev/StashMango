@@ -10,6 +10,7 @@ pub struct Recent {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Preferences {
     #[serde(default = "default_true")]
     pub show_toolbar_labels: bool,

@@ -4,6 +4,7 @@
   import { menuPosition } from "$lib/branchMenu.js";
   import { chipKind, isCurrentRef, packRefs, refChips, refTarget } from "$lib/refChips.js";
   import { sameWorktreePath, worktreeLabel } from "$lib/worktreeCard.js";
+  import { avatarUrl, authorInitials } from "$lib/avatars.js";
 
   let {
     commits = [],
@@ -372,7 +373,16 @@
           oncontextmenu={(event) => { event.preventDefault(); if (!commit.pending && !commit.stash) onmenu?.(event, commit); }}
         >
           {#if id === "message"}<span class="summary">{commit.summary}</span>
-          {:else if id === "author"}<span class="who">{preferences?.showAuthorInitials ? commit.author?.split(" ").map((n) => n[0]).join("") : commit.author}</span>
+          {:else if id === "author"}
+            {@const avatar = avatarUrl(commit)}
+            <span class="who author-cell">
+              {#if avatar && !preferences?.showAuthorInitials}
+                <img class="avatar" src={avatar} alt="" loading="lazy" onerror={(e) => (e.currentTarget.style.display = "none")} />
+              {:else}
+                <span class="avatar-fallback" style:background={tone(commit.lane)}>{authorInitials(commit.author)}</span>
+              {/if}
+              <span class="author-name">{commit.author}</span>
+            </span>
           {:else if id === "date"}<span class="ago">{ago(commit.time)}</span>
           {:else}<span class="hash">{commit.pending || commit.stash || !preferences?.showShaInGraph ? "" : commit.id.slice(0, 7)}</span>
           {/if}
@@ -744,6 +754,29 @@
   }
   .who, .when { flex: none; white-space: nowrap; }
   .who { max-width: 120px; overflow: hidden; text-overflow: ellipsis; }
+  .author-cell { display: inline-flex; align-items: center; gap: 6px; max-width: none; }
+  .author-cell .avatar {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    flex: none;
+    object-fit: cover;
+    background: #1c1813;
+  }
+  .avatar-fallback {
+    width: 18px;
+    height: 18px;
+    border-radius: 50%;
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 8px;
+    font-weight: 700;
+    color: #0f0d0a;
+    text-transform: uppercase;
+  }
+  .author-name { overflow: hidden; text-overflow: ellipsis; }
   .hash {
     margin-left: auto;
     flex: none;

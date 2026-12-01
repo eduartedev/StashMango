@@ -14,7 +14,7 @@
   import { clampColumn, graphColumnChoices, layoutPayload, normalizeColumns, toggleGraphColumn } from "$lib/columns.js";
   import { defaultTemplates, fillTemplate, insertToken, normalizeTemplates, sampleVars, templateKinds, templateTokens, templateVars, wrapToken } from "$lib/commitTemplates.js";
   import { settingsNav, settingsSectionOr } from "$lib/settingsNav.js";
-  import { defaultPreferences, normalizePreferences, branchVisibilityOptions, descriptionVisibilityOptions, groupColorOptions } from "$lib/preferences.js";
+  import { defaultPreferences, normalizePreferences, branchVisibilityOptions, descriptionVisibilityOptions, groupColorOptions, graphColorPalettes } from "$lib/preferences.js";
   import { avatarUrl, authorInitials } from "$lib/avatars.js";
   import { emptyServiceSaved, emptyServiceTokens, gitHadTokenNotice, services, tokenPage } from "$lib/services.js";
   import { defaultRepoLive, gitHooksDoc } from "$lib/gitHooks.js";
@@ -53,6 +53,7 @@
   let stashRefs = $state([]);
   let prs = $state([]);
   let selected = $state(null);
+  let selectedAvatar = $derived(selected ? avatarUrl(selected) : null);
   let files = $state([]);
   let diff = $state(null);
   let message = $state("");
@@ -1787,8 +1788,25 @@
             <div class="prefs-section">
               <p class="section-label">Colores</p>
               <div class="pref-row">
-                <label>Índice de color del grafo:</label>
-                <input type="number" min="0" max="15" bind:value={preferences.graphColorIndex} />
+                <label>Paleta del grafo:</label>
+                <div class="color-palettes">
+                  {#each graphColorPalettes as palette}
+                    <button
+                      type="button"
+                      class="palette-swatch"
+                      class:selected={preferences.graphColorIndex === palette.id}
+                      onclick={() => (preferences.graphColorIndex = palette.id)}
+                      title={palette.label}
+                    >
+                      <div class="swatch-colors">
+                        {#each palette.colors as color}
+                          <span style:background={color}></span>
+                        {/each}
+                      </div>
+                      <span class="palette-label">{palette.label}</span>
+                    </button>
+                  {/each}
+                </div>
               </div>
               <div class="pref-row">
                 <label>Color de grupos por defecto:</label>
@@ -2012,7 +2030,14 @@
             <h2>Commit</h2>
             <article class="commit-card">
               <h3 class="commit-title">{selected.summary}</h3>
-              <p class="muted commit-meta">{selected.pending ? (selected.pendingCurrent === false ? selected.pendingLabel : "directorio de trabajo") : `${selected.author}${selected.refs ? ` · ${selected.refs}` : ""}`}</p>
+              <p class="muted commit-meta commit-author">
+                {#if selectedAvatar && !preferences.showAuthorInitials}
+                  <img class="avatar avatar-lg" src={selectedAvatar} alt="" loading="lazy" onerror={(e) => (e.currentTarget.style.display = "none")} />
+                {:else if !selected.pending}
+                  <span class="avatar-fallback avatar-lg-fallback">{authorInitials(selected.author)}</span>
+                {/if}
+                {selected.pending ? (selected.pendingCurrent === false ? selected.pendingLabel : "directorio de trabajo") : `${selected.author}${selected.refs ? ` · ${selected.refs}` : ""}`}
+              </p>
               {#if files.length}
                 <div class="work-list">
                   {#each files as file (file)}
