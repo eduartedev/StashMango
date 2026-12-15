@@ -1615,6 +1615,13 @@ pub fn unmerged(git: &Path, root: &Path) -> Result<String, String> {
     Ok(out.text())
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(tag = "status", rename_all = "camelCase")]
+pub enum SyncResult {
+    Done { output: String },
+    NeedsUpstream { branch: String, remotes: Vec<String> },
+}
+
 pub fn sync(
     git: &Path,
     root: &Path,
@@ -1622,13 +1629,34 @@ pub fn sync(
     passphrase: Option<&str>,
     helper: Option<&Path>,
     profile_id: Option<&str>,
-) -> Result<String, String> {
-    let args: &[&str] = match action {
-        "fetch" => &["fetch"],
-        "pull" => &["pull", "--no-edit"],
-        "push" => &["push"],
+    push_remote: Option<&str>,
+) -> Result<SyncResult, String> {
+    let mut arg_owned: Vec<String> = Vec::new();
+    if let Some(helper) = helper {
+        arg_owned.push("-c".into());
+        arg_owned.push(format!("credential.helper={}", helper.display()));
+    }
+    match action {
+        "fetch" => arg_owned.push("fetch".into()),
+        "pull" => {
+            arg_owned.push("pull".into());
+            arg_owned.push("--no-edit".into());
+        }
+        "push" => {
+            if let Some(remote) = push_remote {
+                check_remote_name(remote)?;
+                arg_owned.extend(["push".into(), "-u".into(), remote.to_string(), "HEAD".into()]);
+            } else if has_upstream(git, root) {
+                arg_owned.push("push".into());
+            } else {
+                return Ok(SyncResult::NeedsUpstream {
+                    branch: current_branch(git, root)?,
+                    remotes: remotes(git, root)?,
+                });
+            }
+        }
         _ => return Err("Esa acción de red no existe.".into()),
-    };
+    }
     let mut env: Vec<(&str, String)> = Vec::new();
     let owned_pass;
     if let Some(pass) = passphrase {
@@ -1649,20 +1677,55 @@ pub fn sync(
         }
         env.push(("STASHMANGO_PROFILE", profile_id.to_string()));
     }
-    let mut arg_owned: Vec<String> = Vec::new();
-    if let Some(helper) = helper {
-        arg_owned.push("-c".into());
-        arg_owned.push(format!("credential.helper={}", helper.display()));
-    }
-    arg_owned.extend(args.iter().map(|s| (*s).to_string()));
     let arg_refs: Vec<&str> = arg_owned.iter().map(|s| s.as_str()).collect();
     let env_refs: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
     let out = gitrun::run(git, root, &arg_refs, &env_refs, None)?;
     if out.ok() {
-        Ok(out.text())
+        Ok(SyncResult::Done { output: out.text() })
     } else {
         Err(out.err_text())
     }
+}
+
+fn has_upstream(git: &Path, root: &Path) -> bool {
+    gitrun::run(
+        git,
+        root,
+        &["rev-parse", "--abbrev-ref", "@{upstream}"],
+        &[],
+        None,
+    )
+    .map(|out| out.ok())
+    .unwrap_or(false)
+}
+
+fn current_branch(git: &Path, root: &Path) -> Result<String, String> {
+    Ok(gitrun::run_ok(git, root, &["branch", "--show-current"], &[], None)?
+        .text()
+        .trim()
+        .to_string())
+}
+
+fn remotes(git: &Path, root: &Path) -> Result<Vec<String>, String> {
+    let out = gitrun::run_ok(git, root, &["remote"], &[], None)?;
+    Ok(out
+        .text()
+        .lines()
+        .map(|line| line.trim().to_string())
+        .filter(|line| !line.is_empty())
+        .collect())
+}
+
+fn check_remote_name(remote: &str) -> Result<(), String> {
+    if remote.is_empty()
+        || remote.len() > 100
+        || remote
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, ':' | '@' | '[' | ']'))
+    {
+        return Err("El nombre del remoto no es válido.".into());
+    }
+    Ok(())
 }
 
 pub fn remote_url(git: &Path, root: &Path) -> Result<String, String> {

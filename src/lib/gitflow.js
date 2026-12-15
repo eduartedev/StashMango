@@ -88,3 +88,40 @@ export function gitflowBucket(short, rules = defaultGitflow()) {
   }
   return { id: "otras", rest: name };
 }
+
+function pickConfigured(flow, kindId, existing) {
+  const names = new Set(existing);
+  const tokens = parseGitflowTokens(normalizeGitflow(flow)[kindId]);
+  return tokens.find((token) => names.has(token)) || "";
+}
+
+export function gitflowKindPrefix(flow, kindId) {
+  const token = parseGitflowTokens(normalizeGitflow(flow)[kindId]).find((item) => item.endsWith("/"));
+  return token || `${kindId}/`;
+}
+
+export function gitflowBaseBranch(flow, kindId, existing) {
+  const source = kindId === "hotfix" ? "production" : "develop";
+  return pickConfigured(flow, source, existing);
+}
+
+export function gitflowFinishPlan(flow, kindId, current, existing) {
+  const config = normalizeGitflow(flow);
+  if (!["feature", "release", "hotfix"].includes(kindId)) return null;
+  if (gitflowBucket(current, config).id !== kindId) return null;
+  const develop = pickConfigured(flow, "develop", existing);
+  const production = pickConfigured(flow, "production", existing);
+  const steps = [];
+  if (kindId === "feature") {
+    if (!develop) return null;
+    steps.push({ op: "switch", branch: develop }, { op: "merge", branch: current });
+  } else {
+    if (!production) return null;
+    steps.push({ op: "switch", branch: production }, { op: "merge", branch: current });
+    if (develop && develop !== production) {
+      steps.push({ op: "switch", branch: develop }, { op: "merge", branch: production });
+    }
+  }
+  steps.push({ op: "delete", branch: current });
+  return steps;
+}

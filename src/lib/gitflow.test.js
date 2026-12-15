@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { assertGitflow, defaultGitflow, gitflowBucket, gitflowCreateKinds, gitflowKinds, gitflowTokenOk, normalizeGitflow, parseGitflowTokens } from "./gitflow.js";
+import { assertGitflow, defaultGitflow, gitflowBaseBranch, gitflowBucket, gitflowCreateKinds, gitflowFinishPlan, gitflowKindPrefix, gitflowKinds, gitflowTokenOk, normalizeGitflow, parseGitflowTokens } from "./gitflow.js";
 
 test("los valores por defecto son los de git flow", () => {
   const flow = defaultGitflow();
@@ -84,6 +84,53 @@ test("gitflowCreateKinds solo lista tipos con prefijo", () => {
       ["support", "support/"],
     ],
   );
+});
+
+test("gitflowKindPrefix usa el prefijo configurado", () => {
+  assert.equal(gitflowKindPrefix(defaultGitflow(), "feature"), "feature/");
+  assert.equal(gitflowKindPrefix({ feature: "wip/, feat/" }, "feature"), "wip/");
+  assert.equal(gitflowKindPrefix({ feature: "cotizador-web" }, "feature"), "feature/");
+});
+
+test("gitflowBaseBranch elige develop o production según el tipo", () => {
+  const flow = normalizeGitflow({ enabled: true, production: "trunk, main", develop: "integration, develop" });
+  const existing = ["main", "develop"];
+  assert.equal(gitflowBaseBranch(flow, "feature", existing), "develop");
+  assert.equal(gitflowBaseBranch(flow, "release", existing), "develop");
+  assert.equal(gitflowBaseBranch(flow, "hotfix", existing), "main");
+  assert.equal(gitflowBaseBranch(flow, "feature", ["trunk"]), "");
+});
+
+test("gitflowFinishPlan arma los pasos de gitflow", () => {
+  const flow = defaultGitflow();
+  const existing = ["main", "develop", "feature/login"];
+  assert.deepEqual(gitflowFinishPlan(flow, "feature", "feature/login", existing), [
+    { op: "switch", branch: "develop" },
+    { op: "merge", branch: "feature/login" },
+    { op: "delete", branch: "feature/login" },
+  ]);
+  assert.deepEqual(gitflowFinishPlan(flow, "release", "release/1.0", ["main", "develop", "release/1.0"]), [
+    { op: "switch", branch: "main" },
+    { op: "merge", branch: "release/1.0" },
+    { op: "switch", branch: "develop" },
+    { op: "merge", branch: "main" },
+    { op: "delete", branch: "release/1.0" },
+  ]);
+});
+
+test("gitflowFinishPlan rechaza rama equivocada o base ausente", () => {
+  const flow = defaultGitflow();
+  assert.equal(gitflowFinishPlan(flow, "feature", "main", ["main", "develop"]), null);
+  assert.equal(gitflowFinishPlan(flow, "feature", "feature/x", ["main"]), null);
+  assert.equal(gitflowFinishPlan(flow, "release", "release/1.0", ["develop", "release/1.0"]), null);
+  const custom = normalizeGitflow({ production: "trunk", develop: "dev" });
+  assert.deepEqual(gitflowFinishPlan(custom, "hotfix", "hotfix/bug", ["trunk", "dev", "hotfix/bug"]), [
+    { op: "switch", branch: "trunk" },
+    { op: "merge", branch: "hotfix/bug" },
+    { op: "switch", branch: "dev" },
+    { op: "merge", branch: "trunk" },
+    { op: "delete", branch: "hotfix/bug" },
+  ]);
 });
 
 test("assertGitflow rechaza un token inválido y deja pasar el resto", () => {
