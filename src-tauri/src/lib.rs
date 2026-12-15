@@ -60,13 +60,13 @@ fn profile_id_for(root: &std::path::Path) -> Result<String, String> {
         .unwrap_or_else(|| store::DEFAULT_ID.to_string()))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn open_repo(app: AppHandle, state: State<AppState>, path: String) -> Result<ops::RepoInfo, String> {
     let info = ops::open_repo(&state.git.bin, PathBuf::from(&path).as_path())?;
     enter_repo(&app, &state, info)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn recents() -> Result<Vec<store::Recent>, String> {
     store::recents()
 }
@@ -85,49 +85,49 @@ fn enter_repo(app: &AppHandle, state: &AppState, info: ops::RepoInfo) -> Result<
     Ok(info)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn init_repo(app: AppHandle, state: State<AppState>, path: String) -> Result<ops::RepoInfo, String> {
     let info = ops::init_repo(&state.git.bin, &path)?;
     enter_repo(&app, &state, info)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn clone_repo(app: AppHandle, state: State<AppState>, url: String, dest: String) -> Result<ops::RepoInfo, String> {
     let info = ops::clone_repo(&state.git.bin, &url, &dest)?;
     enter_repo(&app, &state, info)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn layout() -> Result<store::Columns, String> {
     store::layout()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn save_layout(layout: store::Columns) -> Result<(), String> {
     store::save_layout(&layout)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn templates() -> Result<store::Templates, String> {
     store::templates()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn save_templates(templates: store::Templates) -> Result<store::Templates, String> {
     store::save_templates(&templates)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn preferences() -> Result<store::Preferences, String> {
     store::preferences()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn save_preferences(preferences: store::Preferences) -> Result<store::Preferences, String> {
     store::save_preferences(&preferences)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn refresh(state: State<AppState>) -> Result<ops::RepoInfo, String> {
     let root = repo_path(&state)?;
     let info = ops::info(&state.git.bin, &root)?;
@@ -135,26 +135,26 @@ fn refresh(state: State<AppState>) -> Result<ops::RepoInfo, String> {
     Ok(info)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn log_page(state: State<AppState>, skip: usize, open_lanes: Vec<Option<String>>) -> Result<ops::LogPage, String> {
     let root = repo_path(&state)?;
     ops::log_page(&state.git.bin, &root, skip, open_lanes)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn diff_file(state: State<AppState>, path: String, cached: bool, sha: Option<String>) -> Result<ops::DiffResult, String> {
     let root = repo_path(&state)?;
     ops::preview_file(&state.git.bin, &root, &path, cached, sha.as_deref().unwrap_or(""))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn stage_file(state: State<AppState>, path: String, stage: bool) -> Result<ops::RepoInfo, String> {
     let root = repo_path(&state)?;
     ops::stage_file(&state.git.bin, &root, &path, stage)?;
     ops::info(&state.git.bin, &root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn apply_selection(
     state: State<AppState>,
     path: String,
@@ -167,7 +167,7 @@ fn apply_selection(
     ops::apply_selection(&state.git.bin, &root, &path, cached, &hunks, &pairs)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn commit(state: State<AppState>, message: String) -> Result<ops::RepoInfo, String> {
     let root = repo_path(&state)?;
     let (name, email) = identity(&root)?;
@@ -183,156 +183,156 @@ fn commit(state: State<AppState>, message: String) -> Result<ops::RepoInfo, Stri
     ops::info(&state.git.bin, &root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn branches(state: State<AppState>) -> Result<Vec<ops::BranchRef>, String> {
     let root = repo_path(&state)?;
     ops::branches(&state.git.bin, &root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn repo_gitflow(state: State<AppState>) -> Result<ops::GitFlow, String> {
     let root = repo_path(&state)?;
     ops::gitflow(&state.git.bin, &root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_repo_gitflow(state: State<AppState>, flow: ops::GitFlow) -> Result<ops::GitFlow, String> {
     let root = repo_path(&state)?;
     ops::set_gitflow(&state.git.bin, &root, flow)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn repo_live(state: State<AppState>) -> Result<ops::RepoLive, String> {
     let root = repo_path(&state)?;
     ops::repo_live(&state.git.bin, &root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_repo_skip_hooks(state: State<AppState>, skip: bool) -> Result<ops::RepoLive, String> {
     let root = repo_path(&state)?;
     ops::set_skip_hooks(&state.git.bin, &root, skip)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_repo_hooks_dir(state: State<AppState>, path: String) -> Result<ops::RepoLive, String> {
     let root = repo_path(&state)?;
     ops::set_hooks_dir(&state.git.bin, &root, &path)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn create_branch(state: State<AppState>, name: String) -> Result<ops::RepoInfo, String> {
     let root = repo_path(&state)?;
     ops::create_branch(&state.git.bin, &root, &name)?;
     ops::info(&state.git.bin, &root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn repo_log(state: State<AppState>, limit: Option<usize>) -> Result<String, String> {
     let root = repo_path(&state)?;
     ops::log_text(&state.git.bin, &root, limit.unwrap_or(300))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn create_branch_at(state: State<AppState>, name: String, sha: String) -> Result<ops::RepoInfo, String> {
     let root = repo_path(&state)?;
     ops::create_branch_at(&state.git.bin, &root, &name, &sha)?;
     ops::info(&state.git.bin, &root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn switch_branch(state: State<AppState>, name: String) -> Result<ops::RepoInfo, String> {
     let root = repo_path(&state)?;
     ops::switch_branch(&state.git.bin, &root, &name)?;
     ops::info(&state.git.bin, &root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn delete_branch(state: State<AppState>, name: String) -> Result<ops::RepoInfo, String> {
     let root = repo_path(&state)?;
     ops::delete_branch(&state.git.bin, &root, &name)?;
     ops::info(&state.git.bin, &root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn create_tag(state: State<AppState>, name: String, message: Option<String>) -> Result<ops::RepoInfo, String> {
     let root = repo_path(&state)?;
     ops::create_tag(&state.git.bin, &root, &name, message.as_deref())?;
     ops::info(&state.git.bin, &root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn resolve_ref(state: State<AppState>, name: String) -> Result<String, String> {
     let root = repo_path(&state)?;
     ops::resolve_ref(&state.git.bin, &root, &name)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn branch_shas(state: State<AppState>) -> Result<Vec<(String, String)>, String> {
     let root = repo_path(&state)?;
     ops::branch_shas(&state.git.bin, &root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn worktrees(state: State<AppState>) -> Result<Vec<ops::Worktree>, String> {
     let root = repo_path(&state)?;
     ops::worktrees(&state.git.bin, &root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn add_worktree(state: State<AppState>, path: String, branch: String) -> Result<Vec<ops::Worktree>, String> {
     let root = repo_path(&state)?;
     ops::add_worktree(&state.git.bin, &root, PathBuf::from(path).as_path(), &branch)?;
     ops::worktrees(&state.git.bin, &root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn remove_worktree(state: State<AppState>, path: String, confirm: bool) -> Result<Vec<ops::Worktree>, String> {
     let root = repo_path(&state)?;
     ops::remove_worktree(&state.git.bin, &root, PathBuf::from(path).as_path(), confirm)?;
     ops::worktrees(&state.git.bin, &root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn stash_list(state: State<AppState>) -> Result<Vec<String>, String> {
     let root = repo_path(&state)?;
     ops::stash_list(&state.git.bin, &root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn stash_refs(state: State<AppState>) -> Result<Vec<ops::StashRef>, String> {
     let root = repo_path(&state)?;
     ops::stash_refs(&state.git.bin, &root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn stash_push(state: State<AppState>, message: String) -> Result<ops::RepoInfo, String> {
     let root = repo_path(&state)?;
     ops::stash_push(&state.git.bin, &root, &message)?;
     ops::info(&state.git.bin, &root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn stash_apply(state: State<AppState>, id: String) -> Result<ops::RepoInfo, String> {
     let root = repo_path(&state)?;
     ops::stash_apply(&state.git.bin, &root, &id)?;
     ops::info(&state.git.bin, &root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn stash_pop(state: State<AppState>, id: String) -> Result<ops::RepoInfo, String> {
     let root = repo_path(&state)?;
     ops::stash_pop_at(&state.git.bin, &root, &id)?;
     ops::info(&state.git.bin, &root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn stash_drop(state: State<AppState>, id: String, confirm: bool) -> Result<Vec<String>, String> {
     let root = repo_path(&state)?;
     ops::stash_drop_at(&state.git.bin, &root, &id, confirm)?;
     ops::stash_list(&state.git.bin, &root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn merge(state: State<AppState>, branch: String, message: Option<String>) -> Result<ops::RepoInfo, String> {
     let root = repo_path(&state)?;
     let out = ops::merge(&state.git.bin, &root, &branch, message.as_deref().unwrap_or(""))?;
@@ -342,28 +342,28 @@ fn merge(state: State<AppState>, branch: String, message: Option<String>) -> Res
     ops::info(&state.git.bin, &root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn rebase_branch(state: State<AppState>, upstream: String) -> Result<ops::RepoInfo, String> {
     let root = repo_path(&state)?;
     ops::rebase(&state.git.bin, &root, &upstream)?;
     ops::info(&state.git.bin, &root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn replay(state: State<AppState>, base: String, steps: Vec<ReplayStep>) -> Result<ops::RepoInfo, String> {
     let root = repo_path(&state)?;
     ops::replay(&state.git.bin, &root, &base, &steps)?;
     ops::info(&state.git.bin, &root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn cherry_pick(state: State<AppState>, sha: String, message: Option<String>) -> Result<ops::RepoInfo, String> {
     let root = repo_path(&state)?;
     ops::cherry_pick(&state.git.bin, &root, &sha, message.as_deref().unwrap_or(""))?;
     ops::info(&state.git.bin, &root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn reset_hard(state: State<AppState>, target: String, confirm: bool) -> Result<ops::RepoInfo, String> {
     let root = repo_path(&state)?;
     let previous = ops::reset_hard(&state.git.bin, &root, &target, confirm)?;
@@ -373,7 +373,7 @@ fn reset_hard(state: State<AppState>, target: String, confirm: bool) -> Result<o
     ops::info(&state.git.bin, &root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn undo_reset(state: State<AppState>) -> Result<ops::RepoInfo, String> {
     let root = repo_path(&state)?;
     let mut undo = state.undo.lock().map_err(|e| e.to_string())?;
@@ -386,33 +386,33 @@ fn undo_reset(state: State<AppState>) -> Result<ops::RepoInfo, String> {
     ops::info(&state.git.bin, &root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn conflict_text(state: State<AppState>, path: String) -> Result<ops::ConflictText, String> {
     let root = repo_path(&state)?;
     ops::conflict_text(&state.git.bin, &root, &path)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn resolve_side(state: State<AppState>, path: String, ours: bool, confirm: bool) -> Result<ops::RepoInfo, String> {
     let root = repo_path(&state)?;
     ops::resolve_side(&state.git.bin, &root, &path, ours, confirm)?;
     ops::info(&state.git.bin, &root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn write_result(state: State<AppState>, path: String, text: String) -> Result<(), String> {
     let root = repo_path(&state)?;
     ops::write_result(&state.git.bin, &root, &path, &text)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn mark_resolved(state: State<AppState>, path: String) -> Result<ops::RepoInfo, String> {
     let root = repo_path(&state)?;
     ops::mark_resolved(&state.git.bin, &root, &path)?;
     ops::info(&state.git.bin, &root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn network(state: State<AppState>, action: String, passphrase: Option<String>) -> Result<String, String> {
     let root = repo_path(&state)?;
     let url = ops::remote_url(&state.git.bin, &root)?;
@@ -433,28 +433,28 @@ fn network(state: State<AppState>, action: String, passphrase: Option<String>) -
     )
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn remote(state: State<AppState>) -> Result<String, String> {
     let root = repo_path(&state)?;
     ops::remote_url(&state.git.bin, &root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn save_token(profile_id: String, host: String, token: String) -> Result<(), String> {
     secret::save_token(&profile_id, &host, &token)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn has_token(profile_id: String, host: String) -> Result<bool, String> {
     Ok(secret::has_token(&profile_id, &host))
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn clear_token(profile_id: String, host: String) -> Result<(), String> {
     secret::clear_token(&profile_id, &host)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn fill_git_token(state: State<AppState>, host: String) -> Result<String, String> {
     ops::git_credential_password(&state.git.bin, &host)
 }
@@ -464,7 +464,7 @@ fn token_for(root: &std::path::Path, host: &str) -> Result<String, String> {
     secret::read_token(&profile_id, host)?.ok_or("Falta un token de este perfil para ese host.".into())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn list_prs(state: State<AppState>) -> Result<Vec<prs::PullRequest>, String> {
     let root = repo_path(&state)?;
     let url = ops::remote_url(&state.git.bin, &root)?;
@@ -473,7 +473,7 @@ fn list_prs(state: State<AppState>) -> Result<Vec<prs::PullRequest>, String> {
     prs::list_prs(&url, &token)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn create_pr(state: State<AppState>, title: String, head: String, base: String) -> Result<prs::PullRequest, String> {
     let root = repo_path(&state)?;
     let url = ops::remote_url(&state.git.bin, &root)?;
@@ -482,7 +482,7 @@ fn create_pr(state: State<AppState>, title: String, head: String, base: String) 
     prs::create_pr(&url, &token, &title, &head, &base)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn merge_pr(state: State<AppState>, number: u64) -> Result<(), String> {
     let root = repo_path(&state)?;
     let url = ops::remote_url(&state.git.bin, &root)?;
@@ -491,7 +491,7 @@ fn merge_pr(state: State<AppState>, number: u64) -> Result<(), String> {
     prs::merge_pr(&url, &token, number)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn pr_diff(state: State<AppState>, number: u64) -> Result<String, String> {
     let root = repo_path(&state)?;
     let url = ops::remote_url(&state.git.bin, &root)?;
@@ -500,64 +500,64 @@ fn pr_diff(state: State<AppState>, number: u64) -> Result<String, String> {
     prs::pr_diff(&url, &token, number)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn profiles() -> Result<store::ProfilesFile, String> {
     store::profiles()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn save_profile(profile: store::Profile) -> Result<store::ProfilesFile, String> {
     store::save_profile(profile)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn delete_profile(id: String) -> Result<store::ProfilesFile, String> {
     store::delete_profile(&id)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_repo_profile(state: State<AppState>, profile_id: Option<String>) -> Result<(), String> {
     let root = repo_path(&state)?;
     store::set_repo_profile(&root, profile_id.as_deref())
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn active_profile(state: State<AppState>) -> Result<Option<store::Profile>, String> {
     let root = repo_path(&state)?;
     store::profile_for(&root)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn open_external(state: State<AppState>, path: String) -> Result<(), String> {
     let root = repo_path(&state)?;
     ops::open_external(&root, &path)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn mergetool(state: State<AppState>, path: String) -> Result<(), String> {
     let root = repo_path(&state)?;
     ops::mergetool(&state.git.bin, &root, &path)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn commit_files(state: State<AppState>, sha: String) -> Result<Vec<String>, String> {
     let root = repo_path(&state)?;
     ops::commit_files(&state.git.bin, &root, &sha)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn commit_message(state: State<AppState>, sha: String) -> Result<String, String> {
     let root = repo_path(&state)?;
     ops::commit_message(&state.git.bin, &root, &sha)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn amend_message(state: State<AppState>, sha: String, message: String) -> Result<(), String> {
     let root = repo_path(&state)?;
     ops::amend_message(&state.git.bin, &root, &sha, &message)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn set_external_git(enabled: bool) -> Result<(), String> {
     #[cfg(windows)]
     {

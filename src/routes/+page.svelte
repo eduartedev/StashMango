@@ -187,17 +187,29 @@
 
   async function fillRepo() {
     const path = info?.path;
-    info = await call("refresh");
-    branchRefs = await call("branches");
-    gitflow = normalizeGitflow(await call("repo_gitflow"));
-    repoLive = await call("repo_live");
-    worktrees = await call("worktrees");
-    stashes = await call("stash_list");
-    stashRefs = await call("stash_refs");
-    profile = await call("active_profile");
-    remote = await call("remote");
-    profiles = await call("profiles");
-    const shas = await call("branch_shas");
+    const [nextInfo, nextBranches, nextGitflow, nextLive, nextWorktrees, nextStashes, nextStashRefs, nextProfile, nextRemote, nextProfiles, shas] = await Promise.all([
+      call("refresh"),
+      call("branches"),
+      call("repo_gitflow"),
+      call("repo_live"),
+      call("worktrees"),
+      call("stash_list"),
+      call("stash_refs"),
+      call("active_profile"),
+      call("remote"),
+      call("profiles"),
+      call("branch_shas"),
+    ]);
+    info = nextInfo;
+    branchRefs = nextBranches;
+    gitflow = normalizeGitflow(nextGitflow);
+    repoLive = nextLive;
+    worktrees = nextWorktrees;
+    stashes = nextStashes;
+    stashRefs = nextStashRefs;
+    profile = nextProfile;
+    remote = nextRemote;
+    profiles = nextProfiles;
     if (shas && Array.isArray(shas)) {
       branchToSha = new Map(shas);
     }
@@ -677,7 +689,10 @@
 
   async function loadSettings() {
     profiles = await call("profiles");
-    const current = profiles.profiles.find((item) => item.id === profileForm.id) || profiles.profiles[0];
+    const repoProfileId = info?.path ? profile?.id || "default" : null;
+    const current = profiles.profiles.find((item) => item.id === repoProfileId)
+      || profiles.profiles.find((item) => item.id === profileForm.id)
+      || profiles.profiles[0];
     if (current) await editProfile(current);
     if (info?.path) {
       gitflow = normalizeGitflow(await call("repo_gitflow"));
