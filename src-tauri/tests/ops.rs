@@ -594,6 +594,29 @@ fn push_to_local_remote_without_token() {
 }
 
 #[test]
+fn push_without_upstream_asks_for_remote() {
+    let (git, dir) = repo();
+    commit_file(&git, dir.path(), "a.txt", "uno\n", "init");
+    run(&git, dir.path(), &["checkout", "-b", "feature/nueva"]);
+    let bare = tempfile::tempdir().unwrap();
+    run(&git, bare.path(), &["init", "--bare"]);
+    let remote = bare.path().to_string_lossy().to_string();
+    run(&git, dir.path(), &["remote", "add", "origin", &remote]);
+    let res = ops::sync(&git, dir.path(), "push", None, None, None, None).unwrap();
+    match res {
+        ops::SyncResult::NeedsUpstream { branch, remotes } => {
+            assert_eq!(branch, "feature/nueva");
+            assert_eq!(remotes, vec!["origin".to_string()]);
+        }
+        ops::SyncResult::Done { .. } => panic!("debió pedir el remoto"),
+    }
+    let done = ops::sync(&git, dir.path(), "push", None, None, None, Some("origin")).unwrap();
+    assert!(matches!(done, ops::SyncResult::Done { .. }));
+    let refs = ops::branches(&git, dir.path()).unwrap();
+    assert!(refs.iter().any(|item| item.name == "origin/feature/nueva" && item.remote));
+}
+
+#[test]
 fn git_credential_rejects_unknown_host_without_echoing_it() {
     let git = git();
     let err = ops::git_credential_password(&git, "evil.example").unwrap_err();

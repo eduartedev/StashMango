@@ -75,6 +75,7 @@
   let prHead = $state("");
   let prBase = $state("main");
   let modal = $state(null);
+  let pushModal = $state(null);
   let dragMenu = $state(null);
   let branchMenu = $state(null);
   let commitMenu = $state(null);
@@ -641,8 +642,31 @@
         await loadRepo();
       }, { kind: "text" });
     } else if (id === "fetch" || id === "pull" || id === "push") {
-      fail(() => call("network", { action: id, passphrase: passphrase || null }).then(loadRepo));
+      fail(() => doNetwork(id));
     }
+  }
+
+  function defaultPushRemote(remotes) {
+    if (remotes?.includes("origin")) return "origin";
+    return remotes?.[0] || "origin";
+  }
+
+  async function doNetwork(action) {
+    const res = await call("network", { action, passphrase: passphrase || null });
+    if (action === "push" && res?.status === "needsUpstream") {
+      pushModal = { branch: res.branch || info?.branch || "", remotes: res.remotes || [] };
+      pushModal.remote = defaultPushRemote(pushModal.remotes);
+      return;
+    }
+    await loadRepo();
+  }
+
+  async function confirmPushRemote() {
+    const remote = (pushModal?.remote || "").trim();
+    pushModal = null;
+    if (!remote) return;
+    await call("network", { action: "push", passphrase: passphrase || null, pushRemote: remote });
+    await loadRepo();
   }
 
   async function dropOn(branch, data) {
@@ -1216,9 +1240,9 @@
         <span class="chip-name">{info.branch || "HEAD"}</span>
       </span>
       <span class="dock-rule" aria-hidden="true"></span>
-      <button onclick={() => fail(() => call("network", { action: "fetch", passphrase: passphrase || null }).then(loadRepo))}>{@render icon("fetch")}{#if preferences.showToolbarLabels} Fetch{/if}</button>
-      <button onclick={() => fail(() => call("network", { action: "pull", passphrase: passphrase || null }).then(loadRepo))}>{@render icon("pull")}{#if preferences.showToolbarLabels} Pull{/if}</button>
-      <button class="primary" onclick={() => fail(() => call("network", { action: "push", passphrase: passphrase || null }).then(loadRepo))}>{@render icon("push")}{#if preferences.showToolbarLabels} Push{/if}</button>
+      <button onclick={() => fail(() => doNetwork("fetch"))}>{@render icon("fetch")}{#if preferences.showToolbarLabels} Fetch{/if}</button>
+      <button onclick={() => fail(() => doNetwork("pull"))}>{@render icon("pull")}{#if preferences.showToolbarLabels} Pull{/if}</button>
+      <button class="primary" onclick={() => fail(() => doNetwork("push"))}>{@render icon("push")}{#if preferences.showToolbarLabels} Push{/if}</button>
     </div>
   </header>
   {/if}
@@ -2167,6 +2191,28 @@
           <button onclick={() => (dragMenu = null)}>Cancelar</button>
           <button onclick={() => { const menu = dragMenu; dragMenu = null; fail(async () => { await call("switch_branch", { name: menu.source }); await call("rebase_branch", { upstream: menu.branch }); await loadRepo(); }); }}>Rebase</button>
           <button class="primary" onclick={() => { const menu = dragMenu; dragMenu = null; fail(async () => { await call("switch_branch", { name: menu.branch }); info = { ...info, branch: menu.branch }; await runMerge(menu.source); }); }}>Merge</button>
+        </div>
+      </div>
+    </div>
+  {/if}
+
+  {#if pushModal}
+    <div class="modal-back">
+      <div class="modal">
+        <p class="kicker">Push</p>
+        <h2>{pushModal.branch || "HEAD"} no tiene upstream</h2>
+        <p>Elige el remoto donde crear la rama con su nombre actual.</p>
+        {#if pushModal.remotes.length}
+          <div class="service-actions">
+            {#each pushModal.remotes as remote (remote)}
+              <button type="button" class:primary={pushModal.remote === remote} onclick={() => (pushModal.remote = remote)}>{remote}</button>
+            {/each}
+          </div>
+        {/if}
+        <input class="modal-input" bind:value={pushModal.remote} placeholder="origin" aria-label="Nombre del remoto" />
+        <div class="actions">
+          <button onclick={() => (pushModal = null)}>Cancelar</button>
+          <button class="primary" disabled={!pushModal.remote.trim()} onclick={() => fail(confirmPushRemote)}>Push -u</button>
         </div>
       </div>
     </div>

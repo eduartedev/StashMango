@@ -413,7 +413,12 @@ fn mark_resolved(state: State<AppState>, path: String) -> Result<ops::RepoInfo, 
 }
 
 #[tauri::command(async)]
-fn network(state: State<AppState>, action: String, passphrase: Option<String>) -> Result<String, String> {
+fn network(
+    state: State<AppState>,
+    action: String,
+    passphrase: Option<String>,
+    push_remote: Option<String>,
+) -> Result<ops::SyncResult, String> {
     let root = repo_path(&state)?;
     let url = ops::remote_url(&state.git.bin, &root)?;
     let host = prs::parse_remote(&url).map(|remote| remote.host);
@@ -430,6 +435,7 @@ fn network(state: State<AppState>, action: String, passphrase: Option<String>) -
         passphrase.as_deref(),
         helper.as_deref(),
         Some(&profile_id),
+        push_remote.as_deref(),
     )
 }
 
