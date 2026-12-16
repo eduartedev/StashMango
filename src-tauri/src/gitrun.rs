@@ -1,6 +1,12 @@
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+const LOCAL_TIMEOUT: Duration = Duration::from_secs(300);
+const NETWORK_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+const PIPE_GRACE: Duration = Duration::from_secs(10);
 
 #[derive(Clone, Debug)]
 pub struct Git {
@@ -87,6 +93,27 @@ pub fn run(
     extra_env: &[(&str, &str)],
     stdin_data: Option<&[u8]>,
 ) -> Result<GitOut, String> {
+    run_timeout(git, cwd, args, extra_env, stdin_data, LOCAL_TIMEOUT)
+}
+
+pub fn run_slow(
+    git: &Path,
+    cwd: &Path,
+    args: &[&str],
+    extra_env: &[(&str, &str)],
+    stdin_data: Option<&[u8]>,
+) -> Result<GitOut, String> {
+    run_timeout(git, cwd, args, extra_env, stdin_data, NETWORK_TIMEOUT)
+}
+
+fn run_timeout(
+    git: &Path,
+    cwd: &Path,
+    args: &[&str],
+    extra_env: &[(&str, &str)],
+    stdin_data: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<GitOut, String> {
     let mut cmd = Command::new(git);
     cmd.args(args)
         .current_dir(cwd)
@@ -115,13 +142,47 @@ pub fn run(
             sin.write_all(data).map_err(|e| e.to_string())?;
         }
     }
-    let out = child
-        .wait_with_output()
-        .map_err(|e| format!("git no terminó: {e}"))?;
+    let mut out_pipe = child.stdout.take();
+    let mut err_pipe = child.stderr.take();
+    let (out_tx, out_rx) = mpsc::channel();
+    let (err_tx, err_rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(pipe) = out_pipe.as_mut() {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        let _ = out_tx.send(buf);
+    });
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(pipe) = err_pipe.as_mut() {
+            let _ = pipe.read_to_end(&mut buf);
+        }
+        let _ = err_tx.send(buf);
+    });
+    let deadline = Instant::now() + timeout;
+    let status: ExitStatus = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err("git no terminó a tiempo; se canceló el proceso.".into());
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Err(e) => return Err(format!("git no terminó: {e}")),
+        }
+    };
+    // Un proceso hijo puede quedar vivo heredando los pipes; no esperamos
+    // eternamente a que cierren aunque git ya haya salido.
+    let stdout = out_rx.recv_timeout(PIPE_GRACE).unwrap_or_default();
+    let stderr_raw = err_rx.recv_timeout(PIPE_GRACE).unwrap_or_default();
     Ok(GitOut {
-        code: out.status.code().unwrap_or(1),
-        stdout: out.stdout,
-        stderr: String::from_utf8_lossy(&out.stderr).to_string(),
+        code: status.code().unwrap_or(1),
+        stdout,
+        stderr: String::from_utf8_lossy(&stderr_raw).to_string(),
     })
 }
 
@@ -133,6 +194,21 @@ pub fn run_ok(
     stdin_data: Option<&[u8]>,
 ) -> Result<GitOut, String> {
     let out = run(git, cwd, args, extra_env, stdin_data)?;
+    if out.ok() {
+        Ok(out)
+    } else {
+        Err(out.err_text())
+    }
+}
+
+pub fn run_ok_slow(
+    git: &Path,
+    cwd: &Path,
+    args: &[&str],
+    extra_env: &[(&str, &str)],
+    stdin_data: Option<&[u8]>,
+) -> Result<GitOut, String> {
+    let out = run_slow(git, cwd, args, extra_env, stdin_data)?;
     if out.ok() {
         Ok(out)
     } else {
