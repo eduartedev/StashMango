@@ -246,7 +246,7 @@ pub fn clone_repo(git: &Path, url: &str, dest: &str) -> Result<RepoInfo, String>
         .file_name()
         .and_then(|item| item.to_str())
         .ok_or_else(|| "La carpeta no es válida.".to_string())?;
-    gitrun::run_ok(git, parent, &["clone", "--", &source, name], &[], None)?;
+    gitrun::run_ok_slow(git, parent, &["clone", "--", &source, name], &[], None)?;
     open_repo(git, &root)
 }
 
@@ -745,6 +745,7 @@ pub struct RepoLive {
     pub hooks: Vec<String>,
     pub fsmonitor: bool,
     pub watchman: bool,
+    pub gitflow_cli: bool,
 }
 
 pub fn git_dir(git: &Path, root: &Path) -> Result<PathBuf, String> {
@@ -841,6 +842,7 @@ pub fn repo_live(git: &Path, root: &Path) -> Result<RepoLive, String> {
         hooks: list_hooks(&dir),
         fsmonitor: !fsmonitor.is_empty() && fsmonitor != "false",
         watchman: watchman_installed(),
+        gitflow_cli: gitflow_cli(git, root),
     })
 }
 
@@ -1020,6 +1022,135 @@ pub fn set_gitflow(git: &Path, root: &Path, flow: GitFlow) -> Result<GitFlow, St
         )?;
     }
     Ok(clean)
+}
+
+pub fn gitflow_cli(git: &Path, root: &Path) -> bool {
+    gitrun::run(git, root, &["flow", "version"], &[], None)
+        .map(|out| out.ok())
+        .unwrap_or(false)
+}
+
+fn gitflow_first_token(raw: &str) -> String {
+    raw.split(',')
+        .map(str::trim)
+        .find(|token| !token.is_empty())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn gitflow_prefix_token(flow: &GitFlow, kind: &str) -> String {
+    let tokens: Vec<&str> = flow
+        .field(kind)
+        .split(',')
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .collect();
+    if let Some(token) = tokens.iter().find(|token| token.ends_with('/')) {
+        return (*token).to_string();
+    }
+    match tokens.first() {
+        Some(token) => format!("{token}/"),
+        None => format!("{kind}/"),
+    }
+}
+
+/// Escribe la configuración que entiende `git flow` (AVH) a partir de los
+/// patrones guardados por la app. `git flow init -d` toma defaults sin pedir
+/// nada porque stdin llega vacío.
+pub fn gitflow_init(git: &Path, root: &Path, flow: &GitFlow) -> Result<(), String> {
+    gitrun::run_ok(git, root, &["flow", "init", "-d"], &[], None)?;
+    let production = gitflow_first_token(&flow.production);
+    if !production.is_empty() {
+        set_local(git, root, "gitflow.branch.master", &production)?;
+    }
+    let develop = gitflow_first_token(&flow.develop);
+    if !develop.is_empty() {
+        set_local(git, root, "gitflow.branch.develop", &develop)?;
+    }
+    for kind in ["feature", "release", "hotfix", "support"] {
+        set_local(
+            git,
+            root,
+            &format!("gitflow.prefix.{kind}"),
+            &gitflow_prefix_token(flow, kind),
+        )?;
+    }
+    Ok(())
+}
+
+fn gitflow_short_name(flow: &GitFlow, kind: &str, name: &str) -> Result<String, String> {
+    for token in flow
+        .field(kind)
+        .split(',')
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+    {
+        if let Some(prefix) = token.strip_suffix('/') {
+            if let Some(rest) = name.strip_prefix(token) {
+                if !rest.is_empty() {
+                    return Ok(rest.to_string());
+                }
+            }
+            if name == prefix {
+                return Ok(prefix.to_string());
+            }
+        } else if name == token {
+            return Ok(token.to_string());
+        }
+    }
+    Err("El nombre no coincide con el prefijo gitflow configurado.".into())
+}
+
+fn gitflow_output(out: &GitOut) -> String {
+    let mut text = out.text();
+    let err = out.stderr.trim();
+    if !err.is_empty() {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(err);
+    }
+    text.trim().to_string()
+}
+
+pub fn gitflow_start(git: &Path, root: &Path, kind: &str, name: &str) -> Result<String, String> {
+    if !matches!(kind, "feature" | "release" | "hotfix") {
+        return Err("Ese tipo de rama gitflow no existe.".into());
+    }
+    check_branch(git, root, name)?;
+    let flow = gitflow(git, root)?;
+    let short = gitflow_short_name(&flow, kind, name)?;
+    let out = gitrun::run_ok(git, root, &["flow", kind, "start", &short], &[], None)?;
+    Ok(gitflow_output(&out))
+}
+
+pub fn gitflow_finish(
+    git: &Path,
+    root: &Path,
+    kind: &str,
+    name: &str,
+    message: &str,
+) -> Result<String, String> {
+    if !matches!(kind, "feature" | "release" | "hotfix") {
+        return Err("Ese tipo de rama gitflow no existe.".into());
+    }
+    if message.contains(['\n', '\r', '\0']) {
+        return Err("El mensaje no es válido.".into());
+    }
+    let flow = gitflow(git, root)?;
+    let short = gitflow_short_name(&flow, kind, name)?;
+    let tag_message = if message.trim().is_empty() {
+        short.clone()
+    } else {
+        message.to_string()
+    };
+    let mut args: Vec<&str> = vec!["flow", kind, "finish", short.as_str()];
+    if kind != "feature" {
+        args.push("-m");
+        args.push(tag_message.as_str());
+    }
+    let out = gitrun::run_ok(git, root, &args, &[], None)?;
+    Ok(gitflow_output(&out))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1679,7 +1810,7 @@ pub fn sync(
     }
     let arg_refs: Vec<&str> = arg_owned.iter().map(|s| s.as_str()).collect();
     let env_refs: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let out = gitrun::run(git, root, &arg_refs, &env_refs, None)?;
+    let out = gitrun::run_slow(git, root, &arg_refs, &env_refs, None)?;
     if out.ok() {
         Ok(SyncResult::Done { output: out.text() })
     } else {

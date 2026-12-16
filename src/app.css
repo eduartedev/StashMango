@@ -1578,6 +1578,17 @@ h1 { font-size: 48px; line-height: 0.95; letter-spacing: -0.03em; margin-bottom:
   background: #241c14;
   flex: none;
 }
+.gitflow-panel-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid #241c14;
+}
+.gitflow-panel-foot .muted { font-size: 11px; }
+.gitflow-panel-foot .gf-btn { padding: 6px 12px; font-size: 12px; }
 .gitflow-column {
   flex: 1;
   display: flex;

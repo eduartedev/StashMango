@@ -202,6 +202,33 @@ fn set_repo_gitflow(state: State<AppState>, flow: ops::GitFlow) -> Result<ops::G
 }
 
 #[tauri::command(async)]
+fn gitflow_init(state: State<AppState>) -> Result<ops::GitFlow, String> {
+    let root = repo_path(&state)?;
+    let flow = ops::gitflow(&state.git.bin, &root)?;
+    ops::gitflow_init(&state.git.bin, &root, &flow)?;
+    ops::gitflow(&state.git.bin, &root)
+}
+
+#[tauri::command(async)]
+fn gitflow_start(state: State<AppState>, kind: String, name: String) -> Result<ops::RepoInfo, String> {
+    let root = repo_path(&state)?;
+    ops::gitflow_start(&state.git.bin, &root, &kind, &name)?;
+    ops::info(&state.git.bin, &root)
+}
+
+#[tauri::command(async)]
+fn gitflow_finish(
+    state: State<AppState>,
+    kind: String,
+    name: String,
+    message: String,
+) -> Result<ops::RepoInfo, String> {
+    let root = repo_path(&state)?;
+    ops::gitflow_finish(&state.git.bin, &root, &kind, &name, &message)?;
+    ops::info(&state.git.bin, &root)
+}
+
+#[tauri::command(async)]
 fn repo_live(state: State<AppState>) -> Result<ops::RepoLive, String> {
     let root = repo_path(&state)?;
     ops::repo_live(&state.git.bin, &root)
@@ -661,6 +688,9 @@ pub fn run() {
             branches,
             repo_gitflow,
             set_repo_gitflow,
+            gitflow_init,
+            gitflow_start,
+            gitflow_finish,
             repo_live,
             set_repo_skip_hooks,
             set_repo_hooks_dir,

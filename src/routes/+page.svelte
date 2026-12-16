@@ -820,7 +820,10 @@
   async function createBranch() {
     const name = newBranch.trim();
     if (!name) return;
-    if (branchFrom) {
+    const bucket = gitflowBucket(name, gitflow);
+    if (!branchFrom && repoLive.gitflowCli && gitflow.enabled && ["feature", "release", "hotfix"].includes(bucket.id)) {
+      await call("gitflow_start", { kind: bucket.id, name });
+    } else if (branchFrom) {
       await call("create_branch_at", { name, sha: branchFrom });
       branchFrom = "";
     } else {
@@ -851,21 +854,31 @@
 
   async function gitflowStart(kind) {
     const prefix = gitflowKindPrefix(gitflow, kind);
-    const base = gitflowBaseBranch(gitflow, kind, branches);
     newBranch = prefix;
     branchFrom = "";
-    if (base) {
-      const sha = branchToSha.get(base) || "";
-      if (sha) {
-        branchFrom = sha;
-      } else {
-        notice = `No encontré ${base} en las ramas locales; la rama saldrá de ${info?.branch || "HEAD"}.`;
-      }
+    if (repoLive.gitflowCli) {
+      notice = "git flow creará la rama desde la base configurada (develop o production).";
     } else {
-      notice = "No hay rama base en la configuración de gitflow; la rama saldrá de la actual.";
+      const base = gitflowBaseBranch(gitflow, kind, branches);
+      if (base) {
+        const sha = branchToSha.get(base) || "";
+        if (sha) {
+          branchFrom = sha;
+        } else {
+          notice = `No encontré ${base} en las ramas locales; la rama saldrá de ${info?.branch || "HEAD"}.`;
+        }
+      } else {
+        notice = "No hay rama base en la configuración de gitflow; la rama saldrá de la actual.";
+      }
     }
     branchInput?.focus();
     gitflowAction = null;
+  }
+
+  async function initGitflow() {
+    gitflow = normalizeGitflow(await call("gitflow_init"));
+    repoLive = await call("repo_live");
+    notice = "git flow inicializado en este repo.";
   }
 
   async function gitflowFinish(kind) {
@@ -880,6 +893,13 @@
       return;
     }
     const label = gitflowKinds.find((item) => item.id === kind)?.label.toLowerCase() || kind;
+    if (repoLive.gitflowCli) {
+      ask(`git flow ${kind} finish ${current}: mergea, etiqueta y borra la rama.`, async () => {
+        await call("gitflow_finish", { kind, name: current, message: mergeMessage(current) });
+        await loadRepo();
+      });
+      return;
+    }
     ask(`Terminar ${label} ${current}: mergea y borra la rama.`, async () => {
       for (const step of plan) {
         if (step.op === "switch") {
@@ -1451,6 +1471,14 @@
                 <button type="button" class="gf-btn" onclick={() => gitflowFinish("release")}>Release</button>
                 <button type="button" class="gf-btn" onclick={() => gitflowFinish("hotfix")}>Hotfix</button>
               </div>
+            </div>
+            <div class="gitflow-panel-foot">
+              {#if repoLive.gitflowCli}
+                <span class="muted">git flow (AVH) detectado</span>
+              {:else}
+                <span class="muted">git flow no detectado</span>
+              {/if}
+              <button type="button" class="gf-btn" onclick={() => fail(initGitflow)}>Inicializar git flow</button>
             </div>
           </div>
         </div>
