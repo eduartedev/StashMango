@@ -445,11 +445,22 @@ fn network(
     action: String,
     passphrase: Option<String>,
     push_remote: Option<String>,
+    interactive: Option<bool>,
 ) -> Result<ops::SyncResult, String> {
     let root = repo_path(&state)?;
     let url = ops::remote_url(&state.git.bin, &root)?;
     let host = prs::parse_remote(&url).map(|remote| remote.host);
-    let profile_id = profile_id_for(&root)?;
+    let repo_profile = profile_id_for(&root)?;
+    let profile_id = match host.as_deref() {
+        Some(h) if !secret::has_token(&repo_profile, h) => store::profiles()
+            .map(|file| file.profiles)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|profile| profile.id)
+            .find(|id| secret::has_token(id, h))
+            .unwrap_or(repo_profile),
+        _ => repo_profile,
+    };
     let helper = if host.as_deref().is_some_and(|item| secret::has_token(&profile_id, item)) {
         std::env::current_exe().ok()
     } else {
@@ -463,6 +474,7 @@ fn network(
         helper.as_deref(),
         Some(&profile_id),
         push_remote.as_deref(),
+        interactive.unwrap_or(true),
     )
 }
 

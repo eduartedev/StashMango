@@ -31,6 +31,9 @@
   import Graph from "$lib/Graph.svelte";
   import Merge from "$lib/Merge.svelte";
 
+  const AUTO_FETCH_MS = 5 * 60 * 1000;
+  const AUTO_FETCH_FIRST_MS = 20 * 1000;
+
   let screen = $state("home");
   let error = $state("");
   let notice = $state("");
@@ -48,6 +51,7 @@
   const logCache = new Map();
   let loadBusy = false;
   let loadAgain = false;
+  let loadingMore = false;
   let branchRefs = $state([]);
   let worktrees = $state([]);
   let stashes = $state([]);
@@ -100,6 +104,7 @@
   let preferences = $state(normalizePreferences());
   let serviceTokens = $state(emptyServiceTokens());
   let serviceSaved = $state(emptyServiceSaved());
+  let autoFetchError = "";
 
   async function boot() {
     try {
@@ -340,12 +345,19 @@
   }
 
   async function more() {
-    if (done) return;
-    const page = await call("log_page", { skip: commits.length, openLanes });
-    commits = [...commits, ...page.commits];
-    openLanes = page.open_lanes;
-    done = page.done;
-    rememberLog(info?.path);
+    if (done || loadingMore) return;
+    loadingMore = true;
+    try {
+      const page = await call("log_page", { skip: commits.length, openLanes });
+      commits = [...commits, ...page.commits];
+      openLanes = page.open_lanes;
+      done = page.done;
+      rememberLog(info?.path);
+    } catch (err) {
+      error = String(err);
+    } finally {
+      loadingMore = false;
+    }
   }
 
   function onScroll(event) {
@@ -601,6 +613,16 @@
     notice = "Nombre copiado.";
   }
 
+  async function copyError() {
+    if (!error) return;
+    try {
+      await navigator.clipboard.writeText(error);
+      notice = "Error copiado.";
+    } catch {
+      notice = "No se pudo copiar el error.";
+    }
+  }
+
   $effect(() => {
     if (!branchMenu) return;
     const close = (event) => {
@@ -667,6 +689,25 @@
     if (!remote) return;
     await call("network", { action: "push", passphrase: passphrase || null, pushRemote: remote });
     await loadRepo();
+  }
+
+  function hasRemoteRef() {
+    return Boolean(remote) || branchRefs.some((item) => item.remote);
+  }
+
+  async function autoFetch() {
+    if (screen !== "repo" || !info || conflict || modal || !hasRemoteRef()) return;
+    if (typeof document !== "undefined" && document.hidden) return;
+    try {
+      await call("network", { action: "fetch", passphrase: passphrase || null, interactive: false });
+      autoFetchError = "";
+    } catch (err) {
+      const text = `Fetch automático: ${String(err)}`;
+      if (text !== autoFetchError) {
+        autoFetchError = text;
+        error = text;
+      }
+    }
   }
 
   async function dropOn(branch, data) {
@@ -966,6 +1007,18 @@
       maximized = value;
     }).catch(() => {});
   }
+
+  $effect(() => {
+    const path = info?.path;
+    if (screen !== "repo" || !path) return;
+    autoFetchError = "";
+    const first = setTimeout(autoFetch, AUTO_FETCH_FIRST_MS);
+    const timer = setInterval(autoFetch, AUTO_FETCH_MS);
+    return () => {
+      clearTimeout(first);
+      clearInterval(timer);
+    };
+  });
 
   $effect(() => {
     let alive = true;
@@ -1486,7 +1539,13 @@
     </aside>
     {/if}
     <div class="stage">
-  {#if error}<button type="button" class="banner error" title="Clic para cerrar" onclick={() => (error = "")}>{error}</button>{/if}
+  {#if error}
+    <div class="banner error banner-row" role="alert">
+      <span class="banner-text">{error}</span>
+      <button type="button" class="banner-btn" title="Copiar error" aria-label="Copiar error" onclick={copyError}>{@render icon("copy")}</button>
+      <button type="button" class="banner-btn" title="Cerrar" aria-label="Cerrar" onclick={() => (error = "")}>{@render icon("close")}</button>
+    </div>
+  {/if}
   {#if notice}<button type="button" class="banner ok" title="Clic para cerrar" onclick={() => (notice = "")}>{notice}</button>{/if}
 
   {#if screen === "home"}

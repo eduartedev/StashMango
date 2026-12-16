@@ -583,6 +583,13 @@ fn push_to_local_remote_without_token() {
     let args = ops::push_command_args(Path::new("C:/StashMango/stashmango.exe"));
     let secret = "ghp_supersecreto";
     assert!(args.iter().all(|arg| !arg.contains(secret)));
+    let spaced = ops::push_command_args(Path::new("C:/Program Files/StashMango/stashmango.exe"));
+    assert!(
+        spaced
+            .iter()
+            .any(|arg| arg == "credential.helper=!'C:/Program Files/StashMango/stashmango.exe'"),
+        "{spaced:?}"
+    );
     let home = tempfile::tempdir().unwrap();
     // El mutex de estas pruebas evita la carrera que hace inseguro set_var.
     unsafe { std::env::set_var("STASHMANGO_HOME", home.path()); }
@@ -602,7 +609,7 @@ fn push_without_upstream_asks_for_remote() {
     run(&git, bare.path(), &["init", "--bare"]);
     let remote = bare.path().to_string_lossy().to_string();
     run(&git, dir.path(), &["remote", "add", "origin", &remote]);
-    let res = ops::sync(&git, dir.path(), "push", None, None, None, None).unwrap();
+    let res = ops::sync(&git, dir.path(), "push", None, None, None, None, true).unwrap();
     match res {
         ops::SyncResult::NeedsUpstream { branch, remotes } => {
             assert_eq!(branch, "feature/nueva");
@@ -610,7 +617,7 @@ fn push_without_upstream_asks_for_remote() {
         }
         ops::SyncResult::Done { .. } => panic!("debió pedir el remoto"),
     }
-    let done = ops::sync(&git, dir.path(), "push", None, None, None, Some("origin")).unwrap();
+    let done = ops::sync(&git, dir.path(), "push", None, None, None, Some("origin"), true).unwrap();
     assert!(matches!(done, ops::SyncResult::Done { .. }));
     let refs = ops::branches(&git, dir.path()).unwrap();
     assert!(refs.iter().any(|item| item.name == "origin/feature/nueva" && item.remote));
@@ -802,4 +809,40 @@ fn node(id: &str, parents: &[&str]) -> CommitNode {
         lane: 0,
         parent_lanes: Vec::new(),
     }
+}
+
+#[test]
+fn replay_refuses_dirty_worktree() {
+    let (git, dir) = repo();
+    commit_file(&git, dir.path(), "a.txt", "uno\n", "init");
+    let base = gitrun::run_ok(&git, dir.path(), &["rev-parse", "HEAD"], &[], None)
+        .unwrap()
+        .text()
+        .trim()
+        .to_string();
+    commit_file(&git, dir.path(), "a.txt", "dos\n", "segundo");
+    let head = gitrun::run_ok(&git, dir.path(), &["rev-parse", "HEAD"], &[], None)
+        .unwrap()
+        .text()
+        .trim()
+        .to_string();
+    fs::write(dir.path().join("a.txt"), "cambios sin guardar\n").unwrap();
+    let err = ops::replay(
+        &git,
+        dir.path(),
+        &base,
+        &[ops::ReplayStep {
+            sha: head.clone(),
+            action: "pick".into(),
+            message: None,
+        }],
+    )
+    .unwrap_err();
+    assert!(err.contains("cambios"), "{err}");
+    assert_eq!(
+        fs::read_to_string(dir.path().join("a.txt")).unwrap(),
+        "cambios sin guardar\n"
+    );
+    let now = gitrun::run_ok(&git, dir.path(), &["rev-parse", "HEAD"], &[], None).unwrap();
+    assert_eq!(now.text().trim(), head);
 }
