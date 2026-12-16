@@ -31,6 +31,9 @@
   import Graph from "$lib/Graph.svelte";
   import Merge from "$lib/Merge.svelte";
 
+  const AUTO_FETCH_MS = 5 * 60 * 1000;
+  const AUTO_FETCH_FIRST_MS = 20 * 1000;
+
   let screen = $state("home");
   let error = $state("");
   let notice = $state("");
@@ -48,6 +51,7 @@
   const logCache = new Map();
   let loadBusy = false;
   let loadAgain = false;
+  let loadingMore = false;
   let branchRefs = $state([]);
   let worktrees = $state([]);
   let stashes = $state([]);
@@ -100,6 +104,7 @@
   let preferences = $state(normalizePreferences());
   let serviceTokens = $state(emptyServiceTokens());
   let serviceSaved = $state(emptyServiceSaved());
+  let autoFetchError = "";
 
   async function boot() {
     try {
@@ -340,12 +345,19 @@
   }
 
   async function more() {
-    if (done) return;
-    const page = await call("log_page", { skip: commits.length, openLanes });
-    commits = [...commits, ...page.commits];
-    openLanes = page.open_lanes;
-    done = page.done;
-    rememberLog(info?.path);
+    if (done || loadingMore) return;
+    loadingMore = true;
+    try {
+      const page = await call("log_page", { skip: commits.length, openLanes });
+      commits = [...commits, ...page.commits];
+      openLanes = page.open_lanes;
+      done = page.done;
+      rememberLog(info?.path);
+    } catch (err) {
+      error = String(err);
+    } finally {
+      loadingMore = false;
+    }
   }
 
   function onScroll(event) {
@@ -601,6 +613,16 @@
     notice = "Nombre copiado.";
   }
 
+  async function copyError() {
+    if (!error) return;
+    try {
+      await navigator.clipboard.writeText(error);
+      notice = "Error copiado.";
+    } catch {
+      notice = "No se pudo copiar el error.";
+    }
+  }
+
   $effect(() => {
     if (!branchMenu) return;
     const close = (event) => {
@@ -667,6 +689,25 @@
     if (!remote) return;
     await call("network", { action: "push", passphrase: passphrase || null, pushRemote: remote });
     await loadRepo();
+  }
+
+  function hasRemoteRef() {
+    return Boolean(remote) || branchRefs.some((item) => item.remote);
+  }
+
+  async function autoFetch() {
+    if (screen !== "repo" || !info || conflict || modal || !hasRemoteRef()) return;
+    if (typeof document !== "undefined" && document.hidden) return;
+    try {
+      await call("network", { action: "fetch", passphrase: passphrase || null, interactive: false });
+      autoFetchError = "";
+    } catch (err) {
+      const text = `Fetch automático: ${String(err)}`;
+      if (text !== autoFetchError) {
+        autoFetchError = text;
+        error = text;
+      }
+    }
   }
 
   async function dropOn(branch, data) {
@@ -820,7 +861,10 @@
   async function createBranch() {
     const name = newBranch.trim();
     if (!name) return;
-    if (branchFrom) {
+    const bucket = gitflowBucket(name, gitflow);
+    if (!branchFrom && repoLive.gitflowCli && gitflow.enabled && ["feature", "release", "hotfix"].includes(bucket.id)) {
+      await call("gitflow_start", { kind: bucket.id, name });
+    } else if (branchFrom) {
       await call("create_branch_at", { name, sha: branchFrom });
       branchFrom = "";
     } else {
@@ -851,21 +895,31 @@
 
   async function gitflowStart(kind) {
     const prefix = gitflowKindPrefix(gitflow, kind);
-    const base = gitflowBaseBranch(gitflow, kind, branches);
     newBranch = prefix;
     branchFrom = "";
-    if (base) {
-      const sha = branchToSha.get(base) || "";
-      if (sha) {
-        branchFrom = sha;
-      } else {
-        notice = `No encontré ${base} en las ramas locales; la rama saldrá de ${info?.branch || "HEAD"}.`;
-      }
+    if (repoLive.gitflowCli) {
+      notice = "git flow creará la rama desde la base configurada (develop o production).";
     } else {
-      notice = "No hay rama base en la configuración de gitflow; la rama saldrá de la actual.";
+      const base = gitflowBaseBranch(gitflow, kind, branches);
+      if (base) {
+        const sha = branchToSha.get(base) || "";
+        if (sha) {
+          branchFrom = sha;
+        } else {
+          notice = `No encontré ${base} en las ramas locales; la rama saldrá de ${info?.branch || "HEAD"}.`;
+        }
+      } else {
+        notice = "No hay rama base en la configuración de gitflow; la rama saldrá de la actual.";
+      }
     }
     branchInput?.focus();
     gitflowAction = null;
+  }
+
+  async function initGitflow() {
+    gitflow = normalizeGitflow(await call("gitflow_init"));
+    repoLive = await call("repo_live");
+    notice = "git flow inicializado en este repo.";
   }
 
   async function gitflowFinish(kind) {
@@ -880,6 +934,13 @@
       return;
     }
     const label = gitflowKinds.find((item) => item.id === kind)?.label.toLowerCase() || kind;
+    if (repoLive.gitflowCli) {
+      ask(`git flow ${kind} finish ${current}: mergea, etiqueta y borra la rama.`, async () => {
+        await call("gitflow_finish", { kind, name: current, message: mergeMessage(current) });
+        await loadRepo();
+      });
+      return;
+    }
     ask(`Terminar ${label} ${current}: mergea y borra la rama.`, async () => {
       for (const step of plan) {
         if (step.op === "switch") {
@@ -946,6 +1007,18 @@
       maximized = value;
     }).catch(() => {});
   }
+
+  $effect(() => {
+    const path = info?.path;
+    if (screen !== "repo" || !path) return;
+    autoFetchError = "";
+    const first = setTimeout(autoFetch, AUTO_FETCH_FIRST_MS);
+    const timer = setInterval(autoFetch, AUTO_FETCH_MS);
+    return () => {
+      clearTimeout(first);
+      clearInterval(timer);
+    };
+  });
 
   $effect(() => {
     let alive = true;
@@ -1452,13 +1525,27 @@
                 <button type="button" class="gf-btn" onclick={() => gitflowFinish("hotfix")}>Hotfix</button>
               </div>
             </div>
+            <div class="gitflow-panel-foot">
+              {#if repoLive.gitflowCli}
+                <span class="muted">git flow (AVH) detectado</span>
+              {:else}
+                <span class="muted">git flow no detectado</span>
+              {/if}
+              <button type="button" class="gf-btn" onclick={() => fail(initGitflow)}>Inicializar git flow</button>
+            </div>
           </div>
         </div>
       {/if}
     </aside>
     {/if}
     <div class="stage">
-  {#if error}<button type="button" class="banner error" title="Clic para cerrar" onclick={() => (error = "")}>{error}</button>{/if}
+  {#if error}
+    <div class="banner error banner-row" role="alert">
+      <span class="banner-text">{error}</span>
+      <button type="button" class="banner-btn" title="Copiar error" aria-label="Copiar error" onclick={copyError}>{@render icon("copy")}</button>
+      <button type="button" class="banner-btn" title="Cerrar" aria-label="Cerrar" onclick={() => (error = "")}>{@render icon("close")}</button>
+    </div>
+  {/if}
   {#if notice}<button type="button" class="banner ok" title="Clic para cerrar" onclick={() => (notice = "")}>{notice}</button>{/if}
 
   {#if screen === "home"}

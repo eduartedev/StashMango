@@ -1578,6 +1578,17 @@ h1 { font-size: 48px; line-height: 0.95; letter-spacing: -0.03em; margin-bottom:
   background: #241c14;
   flex: none;
 }
+.gitflow-panel-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid #241c14;
+}
+.gitflow-panel-foot .muted { font-size: 11px; }
+.gitflow-panel-foot .gf-btn { padding: 6px 12px; font-size: 12px; }
 .gitflow-column {
   flex: 1;
   display: flex;
@@ -2445,6 +2456,34 @@ h1 { font-size: 48px; line-height: 0.95; letter-spacing: -0.03em; margin-bottom:
   cursor: pointer;
 }
 button.banner:hover { transform: none; filter: brightness(1.08); }
+.banner-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: default;
+}
+.banner-text {
+  flex: 1;
+  min-width: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.banner-btn {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.banner-btn:hover { background: #ffffff14; }
+.banner-btn .ico { width: 13px; height: 13px; }
 .error { color: var(--conflict); background: #3a1814; }
 .ok { color: var(--mango-pale); background: #2a2214; }
 

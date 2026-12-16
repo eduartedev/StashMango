@@ -202,6 +202,33 @@ fn set_repo_gitflow(state: State<AppState>, flow: ops::GitFlow) -> Result<ops::G
 }
 
 #[tauri::command(async)]
+fn gitflow_init(state: State<AppState>) -> Result<ops::GitFlow, String> {
+    let root = repo_path(&state)?;
+    let flow = ops::gitflow(&state.git.bin, &root)?;
+    ops::gitflow_init(&state.git.bin, &root, &flow)?;
+    ops::gitflow(&state.git.bin, &root)
+}
+
+#[tauri::command(async)]
+fn gitflow_start(state: State<AppState>, kind: String, name: String) -> Result<ops::RepoInfo, String> {
+    let root = repo_path(&state)?;
+    ops::gitflow_start(&state.git.bin, &root, &kind, &name)?;
+    ops::info(&state.git.bin, &root)
+}
+
+#[tauri::command(async)]
+fn gitflow_finish(
+    state: State<AppState>,
+    kind: String,
+    name: String,
+    message: String,
+) -> Result<ops::RepoInfo, String> {
+    let root = repo_path(&state)?;
+    ops::gitflow_finish(&state.git.bin, &root, &kind, &name, &message)?;
+    ops::info(&state.git.bin, &root)
+}
+
+#[tauri::command(async)]
 fn repo_live(state: State<AppState>) -> Result<ops::RepoLive, String> {
     let root = repo_path(&state)?;
     ops::repo_live(&state.git.bin, &root)
@@ -418,11 +445,22 @@ fn network(
     action: String,
     passphrase: Option<String>,
     push_remote: Option<String>,
+    interactive: Option<bool>,
 ) -> Result<ops::SyncResult, String> {
     let root = repo_path(&state)?;
     let url = ops::remote_url(&state.git.bin, &root)?;
     let host = prs::parse_remote(&url).map(|remote| remote.host);
-    let profile_id = profile_id_for(&root)?;
+    let repo_profile = profile_id_for(&root)?;
+    let profile_id = match host.as_deref() {
+        Some(h) if !secret::has_token(&repo_profile, h) => store::profiles()
+            .map(|file| file.profiles)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|profile| profile.id)
+            .find(|id| secret::has_token(id, h))
+            .unwrap_or(repo_profile),
+        _ => repo_profile,
+    };
     let helper = if host.as_deref().is_some_and(|item| secret::has_token(&profile_id, item)) {
         std::env::current_exe().ok()
     } else {
@@ -436,6 +474,7 @@ fn network(
         helper.as_deref(),
         Some(&profile_id),
         push_remote.as_deref(),
+        interactive.unwrap_or(true),
     )
 }
 
@@ -661,6 +700,9 @@ pub fn run() {
             branches,
             repo_gitflow,
             set_repo_gitflow,
+            gitflow_init,
+            gitflow_start,
+            gitflow_finish,
             repo_live,
             set_repo_skip_hooks,
             set_repo_hooks_dir,

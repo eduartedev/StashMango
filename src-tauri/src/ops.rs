@@ -2,7 +2,7 @@ use crate::gitrun::{self, GitOut};
 use crate::graph::{self, CommitNode};
 use crate::patch::{self, FileDiff};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 
 const AUTO_STASH: &str = "stashmango-auto";
@@ -246,7 +246,7 @@ pub fn clone_repo(git: &Path, url: &str, dest: &str) -> Result<RepoInfo, String>
         .file_name()
         .and_then(|item| item.to_str())
         .ok_or_else(|| "La carpeta no es válida.".to_string())?;
-    gitrun::run_ok(git, parent, &["clone", "--", &source, name], &[], None)?;
+    gitrun::run_ok_slow(git, parent, &["clone", "--", &source, name], &[], None)?;
     open_repo(git, &root)
 }
 
@@ -745,6 +745,7 @@ pub struct RepoLive {
     pub hooks: Vec<String>,
     pub fsmonitor: bool,
     pub watchman: bool,
+    pub gitflow_cli: bool,
 }
 
 pub fn git_dir(git: &Path, root: &Path) -> Result<PathBuf, String> {
@@ -834,13 +835,15 @@ fn list_hooks(dir: &Path) -> Vec<String> {
 
 pub fn repo_live(git: &Path, root: &Path) -> Result<RepoLive, String> {
     let dir = hooks_dir_path(git, root)?;
-    let fsmonitor = local_config(git, root, "core.fsmonitor")?;
+    let map = local_config_map(git, root)?;
+    let fsmonitor = config_value(&map, "core.fsmonitor");
     Ok(RepoLive {
         hooks_dir: plain_path(&dir),
-        skip_hooks: local_config(git, root, "stashmango.skipHooks")? == "true",
+        skip_hooks: config_value(&map, "stashmango.skiphooks") == "true",
         hooks: list_hooks(&dir),
         fsmonitor: !fsmonitor.is_empty() && fsmonitor != "false",
         watchman: watchman_installed(),
+        gitflow_cli: gitflow_cli(git, root),
     })
 }
 
@@ -885,6 +888,33 @@ pub fn local_config(git: &Path, root: &Path, key: &str) -> Result<String, String
     } else {
         Ok(String::new())
     }
+}
+
+const CONFIG_KEYS_PATTERN: &str = r"^(stashmango\.|core\.(fsmonitor|hookspath))";
+
+fn local_config_map(git: &Path, root: &Path) -> Result<HashMap<String, String>, String> {
+    let out = gitrun::run(
+        git,
+        root,
+        &["config", "--local", "--get-regexp", CONFIG_KEYS_PATTERN],
+        &[],
+        None,
+    )?;
+    let mut map = HashMap::new();
+    if !out.ok() {
+        return Ok(map);
+    }
+    for line in out.text().lines() {
+        let Some((key, value)) = line.split_once(|c: char| c == ' ' || c == '\t') else {
+            continue;
+        };
+        map.insert(key.trim().to_ascii_lowercase(), value.trim().to_string());
+    }
+    Ok(map)
+}
+
+fn config_value(map: &HashMap<String, String>, key: &str) -> String {
+    map.get(key).cloned().unwrap_or_default()
 }
 
 const GITFLOW_KEYS: &[(&str, &str)] = &[
@@ -991,10 +1021,11 @@ fn gitflow_config_key(id: &str) -> String {
 }
 
 pub fn gitflow(git: &Path, root: &Path) -> Result<GitFlow, String> {
+    let map = local_config_map(git, root)?;
     let mut flow = GitFlow::default();
-    flow.enabled = local_config(git, root, "stashmango.gitflow")? == "true";
+    flow.enabled = config_value(&map, "stashmango.gitflow") == "true";
     for (id, fallback) in GITFLOW_KEYS {
-        let raw = local_config(git, root, &gitflow_config_key(id))?;
+        let raw = config_value(&map, &gitflow_config_key(id));
         flow.set_field(id, gitflow_patterns(&raw, fallback, false)?);
     }
     Ok(flow)
@@ -1020,6 +1051,135 @@ pub fn set_gitflow(git: &Path, root: &Path, flow: GitFlow) -> Result<GitFlow, St
         )?;
     }
     Ok(clean)
+}
+
+pub fn gitflow_cli(git: &Path, root: &Path) -> bool {
+    gitrun::run(git, root, &["flow", "version"], &[], None)
+        .map(|out| out.ok())
+        .unwrap_or(false)
+}
+
+fn gitflow_first_token(raw: &str) -> String {
+    raw.split(',')
+        .map(str::trim)
+        .find(|token| !token.is_empty())
+        .unwrap_or("")
+        .to_string()
+}
+
+fn gitflow_prefix_token(flow: &GitFlow, kind: &str) -> String {
+    let tokens: Vec<&str> = flow
+        .field(kind)
+        .split(',')
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+        .collect();
+    if let Some(token) = tokens.iter().find(|token| token.ends_with('/')) {
+        return (*token).to_string();
+    }
+    match tokens.first() {
+        Some(token) => format!("{token}/"),
+        None => format!("{kind}/"),
+    }
+}
+
+/// Escribe la configuración que entiende `git flow` (AVH) a partir de los
+/// patrones guardados por la app. `git flow init -d` toma defaults sin pedir
+/// nada porque stdin llega vacío.
+pub fn gitflow_init(git: &Path, root: &Path, flow: &GitFlow) -> Result<(), String> {
+    gitrun::run_ok(git, root, &["flow", "init", "-d"], &[], None)?;
+    let production = gitflow_first_token(&flow.production);
+    if !production.is_empty() {
+        set_local(git, root, "gitflow.branch.master", &production)?;
+    }
+    let develop = gitflow_first_token(&flow.develop);
+    if !develop.is_empty() {
+        set_local(git, root, "gitflow.branch.develop", &develop)?;
+    }
+    for kind in ["feature", "release", "hotfix", "support"] {
+        set_local(
+            git,
+            root,
+            &format!("gitflow.prefix.{kind}"),
+            &gitflow_prefix_token(flow, kind),
+        )?;
+    }
+    Ok(())
+}
+
+fn gitflow_short_name(flow: &GitFlow, kind: &str, name: &str) -> Result<String, String> {
+    for token in flow
+        .field(kind)
+        .split(',')
+        .map(str::trim)
+        .filter(|token| !token.is_empty())
+    {
+        if let Some(prefix) = token.strip_suffix('/') {
+            if let Some(rest) = name.strip_prefix(token) {
+                if !rest.is_empty() {
+                    return Ok(rest.to_string());
+                }
+            }
+            if name == prefix {
+                return Ok(prefix.to_string());
+            }
+        } else if name == token {
+            return Ok(token.to_string());
+        }
+    }
+    Err("El nombre no coincide con el prefijo gitflow configurado.".into())
+}
+
+fn gitflow_output(out: &GitOut) -> String {
+    let mut text = out.text();
+    let err = out.stderr.trim();
+    if !err.is_empty() {
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(err);
+    }
+    text.trim().to_string()
+}
+
+pub fn gitflow_start(git: &Path, root: &Path, kind: &str, name: &str) -> Result<String, String> {
+    if !matches!(kind, "feature" | "release" | "hotfix") {
+        return Err("Ese tipo de rama gitflow no existe.".into());
+    }
+    check_branch(git, root, name)?;
+    let flow = gitflow(git, root)?;
+    let short = gitflow_short_name(&flow, kind, name)?;
+    let out = gitrun::run_ok(git, root, &["flow", kind, "start", &short], &[], None)?;
+    Ok(gitflow_output(&out))
+}
+
+pub fn gitflow_finish(
+    git: &Path,
+    root: &Path,
+    kind: &str,
+    name: &str,
+    message: &str,
+) -> Result<String, String> {
+    if !matches!(kind, "feature" | "release" | "hotfix") {
+        return Err("Ese tipo de rama gitflow no existe.".into());
+    }
+    if message.contains(['\n', '\r', '\0']) {
+        return Err("El mensaje no es válido.".into());
+    }
+    let flow = gitflow(git, root)?;
+    let short = gitflow_short_name(&flow, kind, name)?;
+    let tag_message = if message.trim().is_empty() {
+        short.clone()
+    } else {
+        message.to_string()
+    };
+    let mut args: Vec<&str> = vec!["flow", kind, "finish", short.as_str()];
+    if kind != "feature" {
+        args.push("-m");
+        args.push(tag_message.as_str());
+    }
+    let out = gitrun::run_ok(git, root, &args, &[], None)?;
+    Ok(gitflow_output(&out))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1500,6 +1660,9 @@ pub fn cherry_pick(git: &Path, root: &Path, sha: &str, message: &str) -> Result<
 
 pub fn replay(git: &Path, root: &Path, base: &str, steps: &[ReplayStep]) -> Result<(), String> {
     check_sha(base)?;
+    if !status(git, root)?.is_empty() {
+        return Err("Guarda o stashea tus cambios antes de reescribir el historial.".into());
+    }
     let head = gitrun::run_ok(git, root, &["rev-parse", "HEAD"], &[], None)?;
     let saved = head.text().trim().to_string();
     if let Err(err) = gitrun::run_ok(git, root, &["reset", "--hard", base], &[], None) {
@@ -1596,12 +1759,27 @@ pub fn resolve_side(git: &Path, root: &Path, path: &str, ours: bool, confirm: bo
 
 pub fn write_result(_git: &Path, root: &Path, path: &str, text: &str) -> Result<(), String> {
     let rel = relative_in_repo(path)?;
-    let full = root.join(&rel);
     if text.len() > MAX_BYTES {
         return Err("El resultado pasa de 1 MB.".into());
     }
-    std::fs::write(&full, text).map_err(|e| e.to_string())?;
-    Ok(())
+    let full = root.join(&rel);
+    let parent = full.parent().ok_or("La ruta no es válida.")?;
+    let root_c = root.canonicalize().map_err(|e| e.to_string())?;
+    let parent_c = parent
+        .canonicalize()
+        .map_err(|_| "La ruta sale del repositorio.".to_string())?;
+    if !parent_c.starts_with(&root_c) {
+        return Err("La ruta sale del repositorio.".into());
+    }
+    if full
+        .symlink_metadata()
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err("La ruta es un enlace simbólico.".into());
+    }
+    let name = full.file_name().ok_or("La ruta no es válida.")?;
+    std::fs::write(parent_c.join(name), text).map_err(|e| e.to_string())
 }
 
 pub fn mark_resolved(git: &Path, root: &Path, path: &str) -> Result<(), String> {
@@ -1630,11 +1808,14 @@ pub fn sync(
     helper: Option<&Path>,
     profile_id: Option<&str>,
     push_remote: Option<&str>,
+    interactive: bool,
 ) -> Result<SyncResult, String> {
     let mut arg_owned: Vec<String> = Vec::new();
     if let Some(helper) = helper {
         arg_owned.push("-c".into());
-        arg_owned.push(format!("credential.helper={}", helper.display()));
+        arg_owned.push("credential.helper=".into());
+        arg_owned.push("-c".into());
+        arg_owned.push(credential_helper_arg(helper));
     }
     match action {
         "fetch" => arg_owned.push("fetch".into()),
@@ -1677,9 +1858,15 @@ pub fn sync(
         }
         env.push(("STASHMANGO_PROFILE", profile_id.to_string()));
     }
+    if !interactive {
+        env.push(("GCM_INTERACTIVE", "never".to_string()));
+        if passphrase.is_none() {
+            env.push(("GIT_SSH_COMMAND", "ssh -o BatchMode=yes".to_string()));
+        }
+    }
     let arg_refs: Vec<&str> = arg_owned.iter().map(|s| s.as_str()).collect();
     let env_refs: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let out = gitrun::run(git, root, &arg_refs, &env_refs, None)?;
+    let out = gitrun::run_slow(git, root, &arg_refs, &env_refs, None)?;
     if out.ok() {
         Ok(SyncResult::Done { output: out.text() })
     } else {
@@ -1728,13 +1915,28 @@ fn check_remote_name(remote: &str) -> Result<(), String> {
     Ok(())
 }
 
-pub fn remote_url(git: &Path, root: &Path) -> Result<String, String> {
-    let out = gitrun::run(git, root, &["remote", "get-url", "origin"], &[], None)?;
+fn remote_url_named(git: &Path, root: &Path, name: &str) -> Result<String, String> {
+    let out = gitrun::run(git, root, &["remote", "get-url", name], &[], None)?;
     if out.ok() {
         Ok(out.text().trim().to_string())
     } else {
         Ok(String::new())
     }
+}
+
+pub fn remote_url(git: &Path, root: &Path) -> Result<String, String> {
+    let url = remote_url_named(git, root, "origin")?;
+    if !url.is_empty() {
+        return Ok(url);
+    }
+    let out = gitrun::run_ok(git, root, &["remote"], &[], None)?;
+    for name in out.text().lines().map(str::trim).filter(|line| !line.is_empty()) {
+        let url = remote_url_named(git, root, name)?;
+        if !url.is_empty() {
+            return Ok(url);
+        }
+    }
+    Ok(String::new())
 }
 
 pub fn open_external(root: &Path, path: &str) -> Result<(), String> {
@@ -1831,10 +2033,17 @@ pub fn amend_message(git: &Path, root: &Path, sha: &str, message: &str) -> Resul
     Ok(())
 }
 
+/// Git ejecuta los credential helpers vía shell. La forma `!'...'` conserva
+/// las comillas a través del parseo de `-c` y permite rutas con espacios.
+fn credential_helper_arg(helper: &Path) -> String {
+    let path = helper.to_string_lossy().replace('\\', "/");
+    format!("credential.helper=!'{}'", path.replace('\'', "'\\''"))
+}
+
 pub fn push_command_args(helper: &Path) -> Vec<String> {
     vec![
         "-c".into(),
-        format!("credential.helper={}", helper.display()),
+        credential_helper_arg(helper),
         "push".into(),
     ]
 }

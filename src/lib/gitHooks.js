@@ -29,5 +29,8 @@ export function defaultRepoLive() {
     hooksDir: "",
     skipHooks: false,
     hooks: [],
+    fsmonitor: false,
+    watchman: false,
+    gitflowCli: false,
   };
 }
