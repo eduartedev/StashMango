@@ -10,7 +10,7 @@
   import { branchMenuItems, menuPosition } from "$lib/branchMenu.js";
   import { refChips } from "$lib/refChips.js";
   import { branchRows, localBranchNames } from "$lib/branchList.js";
-  import { assertGitflow, defaultGitflow, gitflowBaseBranch, gitflowBucket, gitflowCreateKinds, gitflowFinishPlan, gitflowKindPrefix, gitflowKinds, normalizeGitflow } from "$lib/gitflow.js";
+  import { assertGitflow, defaultGitflow, gitflowBaseBranch, gitflowBucket, gitflowCreateKinds, gitflowFinishPlan, gitflowKindPrefix, gitflowKinds, normalizeGitflow, parseGitflowTokens } from "$lib/gitflow.js";
   import { clampColumn, graphColumnChoices, layoutPayload, normalizeColumns, toggleGraphColumn } from "$lib/columns.js";
   import { defaultTemplates, fillTemplate, insertToken, normalizeTemplates, sampleVars, templateKinds, templateTokens, templateVars, wrapToken } from "$lib/commitTemplates.js";
   import { settingsNav, settingsSectionOr } from "$lib/settingsNav.js";
@@ -84,6 +84,7 @@
   let branchMenu = $state(null);
   let commitMenu = $state(null);
   let branchFrom = $state("");
+  let gitflowFromCurrent = $state(false);
   let logText = $state(null);
   let logLoading = $state(false);
   let steps = $state([]);
@@ -855,6 +856,7 @@
 
   function pickKind(prefix) {
     newBranch = prefix;
+    gitflowFromCurrent = false;
     branchInput?.focus();
   }
 
@@ -862,7 +864,7 @@
     const name = newBranch.trim();
     if (!name) return;
     const bucket = gitflowBucket(name, gitflow);
-    if (!branchFrom && repoLive.gitflowCli && gitflow.enabled && ["feature", "release", "hotfix"].includes(bucket.id)) {
+    if (!branchFrom && !gitflowFromCurrent && repoLive.gitflowCli && gitflow.enabled && ["feature", "release", "hotfix"].includes(bucket.id)) {
       await call("gitflow_start", { kind: bucket.id, name });
     } else if (branchFrom) {
       await call("create_branch_at", { name, sha: branchFrom });
@@ -871,6 +873,7 @@
       await call("create_branch", { name });
     }
     newBranch = "";
+    gitflowFromCurrent = false;
     await loadRepo();
   }
 
@@ -893,20 +896,32 @@
     gitflowAction = null;
   }
 
-  async function gitflowStart(kind) {
+  function gitflowPickStart(kind) {
+    gitflowAction = { kind: "start", startKind: kind };
+  }
+
+  function gitflowBaseLabel(kind) {
+    const source = kind === "hotfix" ? "production" : "develop";
+    return parseGitflowTokens(gitflow[source])[0] || source;
+  }
+
+  async function gitflowStart(kind, base = "default") {
     const prefix = gitflowKindPrefix(gitflow, kind);
     newBranch = prefix;
     branchFrom = "";
-    if (repoLive.gitflowCli) {
+    gitflowFromCurrent = base === "current";
+    if (gitflowFromCurrent) {
+      notice = `La rama saldrá de ${info?.branch || "la rama actual"}.`;
+    } else if (repoLive.gitflowCli) {
       notice = "git flow creará la rama desde la base configurada (develop o production).";
     } else {
-      const base = gitflowBaseBranch(gitflow, kind, branches);
-      if (base) {
-        const sha = branchToSha.get(base) || "";
+      const baseBranch = gitflowBaseBranch(gitflow, kind, branches);
+      if (baseBranch) {
+        const sha = branchToSha.get(baseBranch) || "";
         if (sha) {
           branchFrom = sha;
         } else {
-          notice = `No encontré ${base} en las ramas locales; la rama saldrá de ${info?.branch || "HEAD"}.`;
+          notice = `No encontré ${baseBranch} en las ramas locales; la rama saldrá de ${info?.branch || "HEAD"}.`;
         }
       } else {
         notice = "No hay rama base en la configuración de gitflow; la rama saldrá de la actual.";
@@ -1513,9 +1528,9 @@
             <div class="gitflow-panel-body">
               <div class="gitflow-column">
                 <p class="gf-col-head">Start</p>
-                <button type="button" class="gf-btn" onclick={() => gitflowStart("feature")}>Feature</button>
-                <button type="button" class="gf-btn" onclick={() => gitflowStart("release")}>Release</button>
-                <button type="button" class="gf-btn" onclick={() => gitflowStart("hotfix")}>Hotfix</button>
+                <button type="button" class="gf-btn" onclick={() => gitflowPickStart("feature")}>Feature</button>
+                <button type="button" class="gf-btn" onclick={() => gitflowPickStart("release")}>Release</button>
+                <button type="button" class="gf-btn" onclick={() => gitflowPickStart("hotfix")}>Hotfix</button>
               </div>
               <div class="gitflow-panel-vline"></div>
               <div class="gitflow-column">
@@ -1532,6 +1547,25 @@
                 <span class="muted">git flow no detectado</span>
               {/if}
               <button type="button" class="gf-btn" onclick={() => fail(initGitflow)}>Inicializar git flow</button>
+            </div>
+          </div>
+        </div>
+      {/if}
+      {#if gitflowAction && gitflowAction.kind === "start"}
+        {@const startKind = gitflowAction.startKind}
+        {@const startLabel = gitflowKinds.find((item) => item.id === startKind)?.label.toLowerCase() || startKind}
+        <div class="gitflow-panel-back" onclick={closeGitflowPanel}>
+          <div class="gitflow-panel" onclick={(event) => event.stopPropagation()}>
+            <div class="gitflow-panel-head">
+              <p class="kicker">Nueva {startLabel}</p>
+              <button type="button" class="ghost" onclick={closeGitflowPanel}>{@render icon("close")}</button>
+            </div>
+            <div class="gitflow-panel-body">
+              <div class="gitflow-column">
+                <p class="gf-col-head">Desde</p>
+                <button type="button" class="gf-btn" onclick={() => gitflowStart(startKind, "default")}>{gitflowBaseLabel(startKind)}</button>
+                <button type="button" class="gf-btn" onclick={() => gitflowStart(startKind, "current")}>{info?.branch || "rama actual"}</button>
+              </div>
             </div>
           </div>
         </div>
