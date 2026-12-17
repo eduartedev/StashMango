@@ -10,7 +10,7 @@
   import { branchMenuItems, menuPosition } from "$lib/branchMenu.js";
   import { refChips } from "$lib/refChips.js";
   import { branchRows, localBranchNames } from "$lib/branchList.js";
-  import { assertGitflow, defaultGitflow, gitflowBaseBranch, gitflowBucket, gitflowCreateKinds, gitflowFinishPlan, gitflowKindPrefix, gitflowKinds, normalizeGitflow, parseGitflowTokens } from "$lib/gitflow.js";
+  import { assertGitflow, defaultGitflow, gitflowBaseBranch, gitflowBucket, gitflowFinishPlan, gitflowKindPrefix, gitflowKinds, normalizeGitflow, parseGitflowTokens } from "$lib/gitflow.js";
   import { clampColumn, graphColumnChoices, layoutPayload, normalizeColumns, toggleGraphColumn } from "$lib/columns.js";
   import { defaultTemplates, fillTemplate, insertToken, normalizeTemplates, sampleVars, templateKinds, templateTokens, templateVars, wrapToken } from "$lib/commitTemplates.js";
   import { settingsNav, settingsSectionOr } from "$lib/settingsNav.js";
@@ -854,12 +854,6 @@
     closedFolders = { ...closedFolders, [path]: !shut };
   }
 
-  function pickKind(prefix) {
-    newBranch = prefix;
-    gitflowFromCurrent = false;
-    branchInput?.focus();
-  }
-
   async function createBranch() {
     const name = newBranch.trim();
     if (!name) return;
@@ -982,10 +976,17 @@
     closedFolders = {};
   }
 
+  async function toggleGitflow(enabled) {
+    await saveGitflow({ enabled });
+    if (!enabled) return;
+    const installed = await call("gitflow_ensure");
+    await initGitflow();
+    if (installed) notice = "git flow instalado y el repo inicializado.";
+  }
+
   let branches = $derived(localBranchNames(branchRefs));
   let branchToSha = $state(new Map());
   let branchSections = $derived(branchRows(branchRefs, closedFolders, { gitflow, query: branchQuery }));
-  let createKinds = $derived(gitflow.enabled ? gitflowCreateKinds(gitflow) : []);
   let stashList = $derived(stashRows(stashes));
 
   async function saveStash() {
@@ -1417,13 +1418,6 @@
                 {@render icon("merge")} Gitflow
               </button>
             {/if}
-            {#if createKinds.length}
-              <div class="branch-kinds">
-                {#each createKinds as kind (kind.id)}
-                  <button type="button" class="kind" title={`Nueva rama ${kind.prefix}…`} onclick={() => pickKind(kind.prefix)}>{@render icon("plus")}{kind.label}</button>
-                {/each}
-              </div>
-            {/if}
             <div class="rowish">
               <input bind:this={branchInput} placeholder="nueva rama" bind:value={newBranch} onkeydown={(event) => { if (event.key === "Enter") fail(createBranch); }} aria-label="Nueva rama" />
               <button disabled={!newBranch.trim()} onclick={() => fail(createBranch)}>Crear</button>
@@ -1542,11 +1536,10 @@
             </div>
             <div class="gitflow-panel-foot">
               {#if repoLive.gitflowCli}
-                <span class="muted">git flow (AVH) detectado</span>
+                <span class="muted">git flow detectado</span>
               {:else}
-                <span class="muted">git flow no detectado</span>
+                <span class="muted">git flow no detectado · se instala al activar Git Flow</span>
               {/if}
-              <button type="button" class="gf-btn" onclick={() => fail(initGitflow)}>Inicializar git flow</button>
             </div>
           </div>
         </div>
@@ -1839,7 +1832,7 @@
             {#if info}
               <div class="column-picks">
                 <label class="column-pick">
-                  <input type="checkbox" checked={gitflow.enabled} onchange={(event) => fail(() => saveGitflow({ enabled: event.currentTarget.checked }))} />
+                  <input type="checkbox" checked={gitflow.enabled} onchange={(event) => fail(() => toggleGitflow(event.currentTarget.checked))} />
                   <strong>Usar Git Flow</strong>
                   <small>{repoName(info.path)}</small>
                 </label>
@@ -1860,6 +1853,7 @@
               </div>
               <div class="plate-foot spread">
                 <button type="button" onclick={() => (gitflow = { ...defaultGitflow(), enabled: gitflow.enabled })}>Restablecer ramas</button>
+                <span class="muted">{repoLive.gitflowCli ? "git flow listo" : "git flow se instala al activar"}</span>
                 <button class="primary" onclick={() => fail(async () => { await saveGitflow(); notice = "Git Flow guardado."; })}>Guardar</button>
               </div>
             {:else}
