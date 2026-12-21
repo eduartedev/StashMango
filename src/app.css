@@ -1506,20 +1506,6 @@ h1 { font-size: 48px; line-height: 0.95; letter-spacing: -0.03em; margin-bottom:
 }
 .gitflow-toggle .ico { width: 12px; height: 12px; }
 .gitflow-toggle:hover { background: linear-gradient(180deg, #4a3e2c, #2a241e); color: var(--mango); }
-.branch-kinds { display: flex; flex-wrap: wrap; gap: 6px; }
-.branch-kinds .kind {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 9px;
-  border-radius: 999px;
-  border-color: #3a2e22;
-  background: transparent;
-  color: var(--mango-pale);
-  font-size: 11px;
-}
-.branch-kinds .kind .ico { width: 10px; height: 10px; }
-.branch-kinds .kind:hover { border-color: var(--mango); color: var(--mango); }
 .kind-dot {
   width: 7px;
   height: 7px;
@@ -1628,20 +1614,6 @@ h1 { font-size: 48px; line-height: 0.95; letter-spacing: -0.03em; margin-bottom:
   padding-top: 12px;
   border-top: 1px solid #241c1488;
 }
-.branch-kinds { display: flex; flex-wrap: wrap; gap: 6px; }
-.branch-kinds .kind {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 9px;
-  border-radius: 999px;
-  border-color: #3a2e22;
-  background: transparent;
-  color: var(--mango-pale);
-  font-size: 11px;
-}
-.branch-kinds .kind .ico { width: 10px; height: 10px; }
-.branch-kinds .kind:hover { border-color: var(--mango); color: var(--mango); }
 .kind-dot {
   width: 7px;
   height: 7px;

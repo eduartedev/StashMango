@@ -1,6 +1,6 @@
 {
   "name": "stashmango",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Cliente git de escritorio",
   "type": "module",
   "scripts": {
