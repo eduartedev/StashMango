@@ -1,3 +1,4 @@
+use crate::gitflow_scripts;
 use crate::gitrun::{self, GitOut};
 use crate::graph::{self, CommitNode};
 use crate::patch::{self, FileDiff};
@@ -1053,8 +1054,93 @@ pub fn set_gitflow(git: &Path, root: &Path, flow: GitFlow) -> Result<GitFlow, St
     Ok(clean)
 }
 
+pub fn gitflow_dir() -> PathBuf {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" })
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."));
+    home.join(".stashmango").join("gitflow")
+}
+
+fn flow_path_value() -> Option<String> {
+    let dir = gitflow_dir();
+    if !dir.join("git-flow").is_file() {
+        return None;
+    }
+    let path = std::env::var("PATH").unwrap_or_default();
+    let sep = if cfg!(windows) { ';' } else { ':' };
+    Some(format!("{}{sep}{path}", dir.display()))
+}
+
+fn flow_missing(out: &GitOut) -> bool {
+    out.err_text().contains("not a git command")
+}
+
+fn run_flow(git: &Path, root: &Path, args: &[&str]) -> Result<GitOut, String> {
+    let out = gitrun::run(git, root, args, &[], None)?;
+    if out.ok() || !flow_missing(&out) || args.first() != Some(&"flow") {
+        return Ok(out);
+    }
+    let Some(path) = flow_path_value() else {
+        return Ok(out);
+    };
+    let env = [("PATH", path.as_str())];
+    gitrun::run(git, root, args, &env, None)
+}
+
+fn run_flow_ok(git: &Path, root: &Path, args: &[&str]) -> Result<GitOut, String> {
+    let out = run_flow(git, root, args)?;
+    if out.ok() {
+        Ok(out)
+    } else {
+        Err(out.err_text())
+    }
+}
+
+pub fn gitflow_install(git: &Path, root: &Path) -> Result<(), String> {
+    let dir = gitflow_dir();
+    std::fs::create_dir_all(&dir)
+        .map_err(|e| format!("No se pudo crear {}: {e}", dir.display()))?;
+    for (name, body) in gitflow_scripts::FILES {
+        std::fs::write(dir.join(name), body)
+            .map_err(|e| format!("No se pudo instalar {name}: {e}"))?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        for (name, _) in gitflow_scripts::FILES {
+            if *name == "LICENSE" {
+                continue;
+            }
+            let _ = std::fs::set_permissions(dir.join(name), std::fs::Permissions::from_mode(0o755));
+        }
+    }
+    if !gitflow_cli(git, root) {
+        return Err("Los scripts de git-flow se copiaron pero `git flow` sigue sin responder.".into());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn link_gitflow_bin() -> Result<(), String> {
+    let Some(home) = std::env::var_os("HOME") else {
+        return Ok(());
+    };
+    let local = PathBuf::from(home).join(".local").join("bin");
+    let path = std::env::var("PATH").unwrap_or_default();
+    if !local.is_dir() || !crate::pathcfg::local_bin_on_path(&path, &local.to_string_lossy()) {
+        return Ok(());
+    }
+    let target = gitflow_dir().join("git-flow");
+    let link = local.join("git-flow");
+    if link.symlink_metadata().is_ok() {
+        std::fs::remove_file(&link).map_err(|e| e.to_string())?;
+    }
+    std::os::unix::fs::symlink(&target, &link).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
 pub fn gitflow_cli(git: &Path, root: &Path) -> bool {
-    gitrun::run(git, root, &["flow", "version"], &[], None)
+    run_flow(git, root, &["flow", "version"])
         .map(|out| out.ok())
         .unwrap_or(false)
 }
@@ -1087,7 +1173,7 @@ fn gitflow_prefix_token(flow: &GitFlow, kind: &str) -> String {
 /// patrones guardados por la app. `git flow init -d` toma defaults sin pedir
 /// nada porque stdin llega vacío.
 pub fn gitflow_init(git: &Path, root: &Path, flow: &GitFlow) -> Result<(), String> {
-    gitrun::run_ok(git, root, &["flow", "init", "-d"], &[], None)?;
+    run_flow_ok(git, root, &["flow", "init", "-d"])?;
     let production = gitflow_first_token(&flow.production);
     if !production.is_empty() {
         set_local(git, root, "gitflow.branch.master", &production)?;
@@ -1149,7 +1235,7 @@ pub fn gitflow_start(git: &Path, root: &Path, kind: &str, name: &str) -> Result<
     check_branch(git, root, name)?;
     let flow = gitflow(git, root)?;
     let short = gitflow_short_name(&flow, kind, name)?;
-    let out = gitrun::run_ok(git, root, &["flow", kind, "start", &short], &[], None)?;
+    let out = run_flow_ok(git, root, &["flow", kind, "start", &short])?;
     Ok(gitflow_output(&out))
 }
 
@@ -1178,7 +1264,7 @@ pub fn gitflow_finish(
         args.push("-m");
         args.push(tag_message.as_str());
     }
-    let out = gitrun::run_ok(git, root, &args, &[], None)?;
+    let out = run_flow_ok(git, root, &args)?;
     Ok(gitflow_output(&out))
 }
 
