@@ -1,3 +1,4 @@
+pub mod gitflow_scripts;
 pub mod gitrun;
 pub mod graph;
 pub mod ops;
@@ -207,6 +208,20 @@ fn gitflow_init(state: State<AppState>) -> Result<ops::GitFlow, String> {
     let flow = ops::gitflow(&state.git.bin, &root)?;
     ops::gitflow_init(&state.git.bin, &root, &flow)?;
     ops::gitflow(&state.git.bin, &root)
+}
+
+#[tauri::command(async)]
+fn gitflow_ensure(state: State<AppState>) -> Result<bool, String> {
+    let root = repo_path(&state)?;
+    if ops::gitflow_cli(&state.git.bin, &root) {
+        return Ok(false);
+    }
+    ops::gitflow_install(&state.git.bin, &root)?;
+    #[cfg(windows)]
+    let _ = pathcfg::set_user_path(&ops::gitflow_dir(), true);
+    #[cfg(not(windows))]
+    let _ = ops::link_gitflow_bin();
+    Ok(true)
 }
 
 #[tauri::command(async)]
@@ -701,6 +716,7 @@ pub fn run() {
             repo_gitflow,
             set_repo_gitflow,
             gitflow_init,
+            gitflow_ensure,
             gitflow_start,
             gitflow_finish,
             repo_live,
