@@ -117,7 +117,7 @@ pub fn pr_diff(remote: &str, token: &str, number: u64) -> Result<String, String>
         ),
         "gitlab" => {
             let project = urlencoding(&format!("{}/{}", repo.owner, repo.name));
-            format!("https://gitlab.com/api/v4/projects/{project}/merge_requests/{number}/changes")
+            format!("https://gitlab.com/api/v4/projects/{project}/merge_requests/{number}/changes?unidiff=true")
         }
         "bitbucket" => format!(
             "https://api.bitbucket.org/2.0/repositories/{}/{}/pullrequests/{number}/diff",
@@ -136,6 +136,19 @@ pub fn pr_diff(remote: &str, token: &str, number: u64) -> Result<String, String>
     let text = req.call().map_err(|e| e.to_string())?.into_string().map_err(|e| e.to_string())?;
     if text.len() > 1_048_576 {
         return Err("El diff del pull request pasa de 1 MB.".into());
+    }
+    if repo.forge == "gitlab" {
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(changes) = json["changes"].as_array() {
+                let diffs: Vec<&str> = changes
+                    .iter()
+                    .filter_map(|change| change["diff"].as_str())
+                    .collect();
+                if !diffs.is_empty() {
+                    return Ok(diffs.join("\n"));
+                }
+            }
+        }
     }
     Ok(text)
 }
