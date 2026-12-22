@@ -266,7 +266,7 @@
     {#each visible as commit (commit.id)}
       {@const chips = chipsById.get(commit.id) || []}
       {@const filteredRefs = preferences?.showBranchesInGraph ? filterRefs(chips, preferences?.graphBranchVisibility) : []}
-      {@const packed = packRefs(refChips(filteredRefs))}
+      {@const packed = packRefs(filteredRefs)}
       <div class="refcell" class:selected={selected === commit.id} class:pending={commit.pending} class:stash={commit.stash} style:--lane-color={commit.pending ? "#f5b942" : commit.stash ? stashColor : tone(commit.lane)} role="presentation">
         {#if commit.stash}
           <span class="label stash" title={commit.summary} oncontextmenu={(event) => { event.preventDefault(); onmenu?.(event, commit); }}>
