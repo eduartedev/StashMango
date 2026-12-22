@@ -378,8 +378,11 @@ fn stash_drop(state: State<AppState>, id: String, confirm: bool) -> Result<Vec<S
 fn merge(state: State<AppState>, branch: String, message: Option<String>) -> Result<ops::RepoInfo, String> {
     let root = repo_path(&state)?;
     let out = ops::merge(&state.git.bin, &root, &branch, message.as_deref().unwrap_or(""))?;
-    if !out.ok() && !out.err_text().to_lowercase().contains("conflict") && out.code != 1 {
-        return Err(out.err_text());
+    if !out.ok() {
+        let err = out.err_text().to_lowercase();
+        if !err.contains("conflict") && !err.contains("automatic merge failed") {
+            return Err(out.err_text());
+        }
     }
     ops::info(&state.git.bin, &root)
 }
