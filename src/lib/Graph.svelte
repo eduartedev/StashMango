@@ -153,6 +153,16 @@
     rows.forEach((commit, index) => map.set(commit.id, index));
     return map;
   });
+  let worktreeBranches = $derived.by(() => {
+    const map = new Map();
+    for (const tree of worktrees || []) {
+      if (tree.branch && !sameWorktreePath(tree.path, repoPath)) map.set(tree.branch, tree.path);
+    }
+    return map;
+  });
+  function worktreeOf(chip) {
+    return chip?.kind === "local" ? worktreeBranches.get(chip.label) : undefined;
+  }
   const ROW_BUFFER = 24;
   let viewStart = $derived(Math.max(0, Math.floor(scrollTop / row) - ROW_BUFFER));
   let viewEnd = $derived(Math.min(rows.length, Math.ceil((scrollTop + viewportHeight) / row) + ROW_BUFFER));
@@ -280,11 +290,12 @@
           </span>
         {:else if packed.shown}
           {@const target = isCurrentRef(packed.shown, current) ? "" : refTarget(packed.shown, branches)}
+          {@const wt = worktreeOf(packed.shown)}
           <svelte:element
             this={target || packed.extra.length ? "button" : "span"}
             type={target || packed.extra.length ? "button" : undefined}
-            class="label {packed.shown.kind}"
-            title={target ? `Cambiar a ${target}` : packed.shown.synced ? `${packed.shown.title} · origin/${packed.shown.label}` : packed.shown.title}
+            class="label {packed.shown.kind}{wt ? " worktree" : ""}"
+            title={(target ? `Cambiar a ${target}` : packed.shown.synced ? `${packed.shown.title} · origin/${packed.shown.label}` : packed.shown.title) + (wt ? ` · worktree: ${wt}` : "")}
             onclick={target ? () => onpick?.(target) : packed.extra.length ? (event) => openRefs(event, chips) : undefined}
             oncontextmenu={(event) => { event.preventDefault(); onmenu?.(event, commit); }}
             onmouseenter={() => onBranchHover(packed.shown.label)}
@@ -297,6 +308,7 @@
             <span class="glyphs">
               {@render kindIcon(packed.shown.kind === "head" ? "local" : packed.shown.kind)}
               {#if packed.shown.synced}{@render kindIcon("remote")}{/if}
+              {#if wt}<span class="wt-glyph">{@render kindIcon("worktree")}</span>{/if}
             </span>
           </svelte:element>
         {/if}
@@ -437,6 +449,9 @@
     {:else if kind === "tag"}
       <path d="M2.6 8.4 7.6 3.2h5v5L7.8 13a1.1 1.1 0 0 1-1.6 0L2.6 9.4a.8.8 0 0 1 0-1z" />
       <circle cx="10.4" cy="5.6" r="0.7" />
+    {:else if kind === "worktree"}
+      <path d="M3.2 2.4h7.6l2 2v9.2H3.2z" />
+      <path d="M10.8 2.4v2h2M5.6 13.2V7.8c0-1.3.9-2.2 2.6-2.2s2.6.9 2.6 2.2v5.4M8.2 13.2V10.6" />
     {:else}
       <circle cx="8" cy="8" r="2" /><circle cx="8" cy="8" r="5.2" />
     {/if}
@@ -450,6 +465,9 @@
         <button type="button" role="menuitem" aria-label="{chipKind(chip.kind)} {chip.label}" disabled={!refTarget(chip, branches)} onclick={() => chooseRef(chip)}>
           <span class="kind {chip.kind}" title={chipKind(chip.kind)}>{@render kindIcon(chip.kind)}</span>
           <span class="ref-name">{chip.display ?? chip.label}</span>
+          {#if worktreeOf(chip)}
+            <span class="kind worktree" title="Worktree: {worktreeOf(chip)}">{@render kindIcon("worktree")}</span>
+          {/if}
           {#if chip.synced}
             <span class="kind remote sync" title="Igual que origin/{chip.label}">{@render kindIcon("remote")}</span>
           {/if}
@@ -582,6 +600,8 @@
     white-space: nowrap;
   }
   .label.tag { color: #b7d36a; }
+  .label.remote { color: #93a7c4; }
+  .label.worktree { color: #c9a0e0; }
   .label.pending {
     color: #ffe7a3;
     font-style: italic;
@@ -614,19 +634,25 @@
     stroke-linecap: round;
     stroke-linejoin: round;
   }
+  .wt-glyph { display: inline-flex; color: #c9a0e0; }
   .mark { flex: none; color: #7dcfb6; }
   .more {
     flex: none;
     height: 18px;
-    padding: 0 6px;
+    padding: 0 7px;
     border-radius: 999px;
-    border: 1px solid #6a5030;
-    background: #1a140e;
-    color: #ffe7a3;
+    border: 1px solid #4a3d2c;
+    background: linear-gradient(180deg, #241c12, #171310);
+    color: #d8c9a8;
     font-family: "Fragment Mono", monospace;
     font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    cursor: pointer;
+    transition: border-color 0.15s, color 0.15s, transform 0.1s;
   }
-  .more:hover { border-color: #f5b942; }
+  .more:hover { border-color: #f5b942; color: #ffe7a3; }
+  .more:active { transform: scale(0.94); }
   .ref-back { position: fixed; inset: 0; z-index: 40; }
   .ref-menu {
     position: fixed;
@@ -666,6 +692,7 @@
   .kind.local { color: #1a1208; background: linear-gradient(180deg, #ffe7a3, #f5b942); }
   .kind.remote { color: #e8c56b; background: #14110d; border-color: #5c4630; }
   .kind.tag { color: #d5e39a; background: #1a2214; border-color: #4a5a30; }
+  .kind.worktree { color: #c9a0e0; background: #171226; border-color: #4a3d6b; }
   .kind.head { color: #ffe7a3; background: #1a1208; border-color: #f5b942; }
   .kind.sync, .tick { margin-left: auto; }
   .kind.sync + .tick { margin-left: 0; }
