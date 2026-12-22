@@ -679,8 +679,10 @@ mod tests {
 }
 
 pub fn askpass() {
-    if let Ok(pass) = std::env::var("STASHMANGO_SSH_PASS") {
-        print!("{pass}");
+    if let Ok(path) = std::env::var("STASHMANGO_SSH_PASS_FILE") {
+        if let Ok(pass) = std::fs::read_to_string(path) {
+            print!("{pass}");
+        }
     }
 }
 

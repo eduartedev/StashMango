@@ -1930,16 +1930,16 @@ pub fn sync(
         _ => return Err("Esa acción de red no existe.".into()),
     }
     let mut env: Vec<(&str, String)> = Vec::new();
-    let owned_pass;
+    let mut askpass_file: Option<PathBuf> = None;
     if let Some(pass) = passphrase {
         if pass.contains(['\n', '\r', '\0']) {
             return Err("La frase no es válida.".into());
         }
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let exe_text = exe.to_string_lossy().to_string();
-        owned_pass = pass.to_string();
-        env.push(("STASHMANGO_SSH_PASS", owned_pass));
-        env.push(("SSH_ASKPASS", exe_text));
+        let path = write_askpass_file(pass)?;
+        askpass_file = Some(path.clone());
+        env.push(("STASHMANGO_SSH_PASS_FILE", path.to_string_lossy().to_string()));
+        env.push(("SSH_ASKPASS", exe.to_string_lossy().to_string()));
         env.push(("SSH_ASKPASS_REQUIRE", "force".into()));
         env.push(("DISPLAY", "1".into()));
     }
@@ -1957,7 +1957,11 @@ pub fn sync(
     }
     let arg_refs: Vec<&str> = arg_owned.iter().map(|s| s.as_str()).collect();
     let env_refs: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let out = gitrun::run_slow(git, root, &arg_refs, &env_refs, None)?;
+    let out = gitrun::run_slow(git, root, &arg_refs, &env_refs, None);
+    if let Some(path) = askpass_file {
+        let _ = std::fs::remove_file(path);
+    }
+    let out = out?;
     if out.ok() {
         Ok(SyncResult::Done { output: out.text() })
     } else {
@@ -2122,6 +2126,23 @@ pub fn amend_message(git: &Path, root: &Path, sha: &str, message: &str) -> Resul
         gitrun::run_ok(git, root, &["cherry-pick", &sha], &[], None)?;
     }
     Ok(())
+}
+
+/// La passphrase viaja en un archivo temporal de un solo uso: el entorno
+/// del proceso git lo heredan hooks y helpers, que no deben leerla.
+fn write_askpass_file(pass: &str) -> Result<PathBuf, String> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let path = std::env::temp_dir().join(format!("stashmango-askpass-{}-{nanos}", std::process::id()));
+    std::fs::write(&path, pass).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(path)
 }
 
 /// Git ejecuta los credential helpers vía shell. La forma `!'...'` conserva
