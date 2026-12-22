@@ -15,7 +15,6 @@ pub struct PullRequest {
 #[derive(Clone, Debug)]
 pub struct RemoteRepo {
     pub forge: String,
-    pub api: String,
     pub owner: String,
     pub name: String,
     pub host: String,
@@ -37,9 +36,7 @@ pub fn parse_remote(url: &str) -> Option<RemoteRepo> {
     let mut parts = path.split('/').filter(|p| !p.is_empty());
     let owner = parts.next()?.to_string();
     let name = parts.next()?.to_string();
-    if parts.next().is_some() && host != "gitlab.com" {
-        // GitLab permite grupos anidados: el owner es todo menos el último.
-    }
+    // GitLab permite grupos anidados: el owner es todo menos el último.
     let (owner, name) = if host == "gitlab.com" {
         let all: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
         if all.len() < 2 {
@@ -62,7 +59,6 @@ pub fn parse_remote(url: &str) -> Option<RemoteRepo> {
     };
     Some(RemoteRepo {
         forge: forge.into(),
-        api: String::new(),
         owner,
         name,
         host,
@@ -334,5 +330,14 @@ fn put_json(url: &str, headers: &[(&str, &str)], body: serde_json::Value) -> Res
 }
 
 fn urlencoding(value: &str) -> String {
-    value.replace('/', "%2F")
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }
