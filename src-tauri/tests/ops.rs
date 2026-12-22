@@ -279,7 +279,7 @@ fn stash_roundtrip() {
     let (git, dir) = repo();
     commit_file(&git, dir.path(), "a.txt", "uno\n", "init");
     fs::write(dir.path().join("a.txt"), "dos\n").unwrap();
-    ops::stash_push(&git, dir.path(), "guarda").unwrap();
+    ops::stash_push(&git, dir.path(), "guarda", false).unwrap();
     let text = fs::read_to_string(dir.path().join("a.txt")).unwrap();
     assert_eq!(text, "uno\n");
     ops::stash_pop(&git, dir.path()).unwrap();
@@ -292,9 +292,9 @@ fn stash_apply_pop_and_drop_target_the_entry() {
     let (git, dir) = repo();
     commit_file(&git, dir.path(), "a.txt", "base\n", "init");
     fs::write(dir.path().join("a.txt"), "primero\n").unwrap();
-    ops::stash_push(&git, dir.path(), "uno").unwrap();
+    ops::stash_push(&git, dir.path(), "uno", false).unwrap();
     fs::write(dir.path().join("a.txt"), "segundo\n").unwrap();
-    ops::stash_push(&git, dir.path(), "dos").unwrap();
+    ops::stash_push(&git, dir.path(), "dos", false).unwrap();
     assert_eq!(ops::stash_list(&git, dir.path()).unwrap().len(), 2);
     assert!(ops::stash_selector("stash@{0};rm").is_err());
     ops::stash_apply(&git, dir.path(), "stash@{1}").unwrap();
