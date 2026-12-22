@@ -2161,6 +2161,11 @@ fn relative_in_repo(path: &str) -> Result<String, String> {
     if p.is_absolute() || p.components().any(|c| matches!(c, Component::ParentDir)) {
         return Err("La ruta sale del repositorio.".into());
     }
+    if p.components().any(|c| {
+        matches!(c, Component::Normal(name) if name.to_string_lossy().eq_ignore_ascii_case(".git"))
+    }) {
+        return Err("La ruta no es válida.".into());
+    }
     Ok(path.replace('\\', "/"))
 }
 
