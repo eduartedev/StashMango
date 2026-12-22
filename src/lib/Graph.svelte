@@ -49,14 +49,10 @@
     rose: "#e14b8c",
   });
 
-  function filterRefs(refs, visibility = "all") {
-    if (!refs || visibility === "all") return refs;
+  function filterRefs(chips, visibility = "all") {
+    if (!chips || visibility === "all") return chips;
     if (visibility === "none") return [];
-    return refs.filter((ref) => {
-      const label = ref.label || ref.name || "";
-      const isRemote = label.includes("/") || ref.type === "remote";
-      return visibility === "local" ? !isRemote : isRemote;
-    });
+    return chips.filter((chip) => (visibility === "local" ? chip.kind !== "remote" : chip.kind === "remote"));
   }
 
   function tone(index) {
@@ -145,6 +141,11 @@
   });
 
   let laneCount = $derived(rows.length ? Math.max(...rows.map((commit) => commit.lane)) + 1 : 0);
+  let chipsById = $derived.by(() => {
+    const map = new Map();
+    for (const commit of rows) map.set(commit.id, refChips(commit.refs));
+    return map;
+  });
   let fit = $derived(graphFit(laneCount, graphWidth));
 
   function x(lane) {
@@ -221,7 +222,7 @@
 
   function isRowHighlighted(commit) {
     if (!hoverBranch || !preferences?.highlightBranchRows) return false;
-    return commit.refs?.some((ref) => ref.label === hoverBranch || ref.name === hoverBranch);
+    return (chipsById.get(commit.id) || []).some((chip) => chip.label === hoverBranch);
   }
 </script>
 
@@ -250,7 +251,8 @@
   {#if fields.includes("refs")}
   <div class="refcol">
     {#each rows as commit (commit.id)}
-      {@const filteredRefs = preferences?.showBranchesInGraph ? filterRefs(commit.refs, preferences?.graphBranchVisibility) : []}
+      {@const chips = chipsById.get(commit.id) || []}
+      {@const filteredRefs = preferences?.showBranchesInGraph ? filterRefs(chips, preferences?.graphBranchVisibility) : []}
       {@const packed = packRefs(refChips(filteredRefs))}
       <div class="refcell" class:selected={selected === commit.id} class:pending={commit.pending} class:stash={commit.stash} style:--lane-color={commit.pending ? "#f5b942" : commit.stash ? stashColor : tone(commit.lane)} role="presentation">
         {#if commit.stash}
@@ -270,7 +272,7 @@
             type={target || packed.extra.length ? "button" : undefined}
             class="label {packed.shown.kind}"
             title={target ? `Cambiar a ${target}` : packed.shown.synced ? `${packed.shown.title} · origin/${packed.shown.label}` : packed.shown.title}
-            onclick={target ? () => onpick?.(target) : packed.extra.length ? (event) => openRefs(event, refChips(commit.refs)) : undefined}
+            onclick={target ? () => onpick?.(target) : packed.extra.length ? (event) => openRefs(event, chips) : undefined}
             oncontextmenu={(event) => { event.preventDefault(); onmenu?.(event, commit); }}
             onmouseenter={() => onBranchHover(packed.shown.label)}
             onmouseleave={onBranchLeave}
@@ -286,7 +288,7 @@
           </svelte:element>
         {/if}
         {#if packed.extra.length}
-          <button type="button" class="more" title="Ver etiquetas" onclick={(event) => openRefs(event, refChips(commit.refs))} oncontextmenu={(event) => { event.preventDefault(); onmenu?.(event, commit); }}>+{packed.extra.length}</button>
+          <button type="button" class="more" title="Ver etiquetas" onclick={(event) => openRefs(event, chips)} oncontextmenu={(event) => { event.preventDefault(); onmenu?.(event, commit); }}>+{packed.extra.length}</button>
         {/if}
       </div>
     {/each}
@@ -356,7 +358,7 @@
         {:else}
           <circle cx={x(commit.lane)} cy={y(index)} r={selected === commit.id ? 8 : 6} fill={tone(commit.lane)} stroke="#0a0908" stroke-width="2" />
         {/if}
-        {#if preferences?.showGhostBranch && hoverBranch && commit.refs?.some((ref) => ref.label === hoverBranch)}
+        {#if preferences?.showGhostBranch && hoverBranch && (chipsById.get(commit.id) || []).some((chip) => chip.label === hoverBranch)}
           <text x={x(commit.lane) + 15} y={y(index) - 8} font-size="10" fill={groupColors[preferences?.defaultGroupColor] || "#8c7b66"}>{hoverBranch}</text>
         {/if}
         {#if preferences?.showDescriptionInGraph === "always" && commit.description}
