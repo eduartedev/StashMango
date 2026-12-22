@@ -1,4 +1,13 @@
 use serde::{Deserialize, Serialize};
+use std::io::Read;
+use std::time::Duration;
+
+const MAX_DIFF_BYTES: u64 = 1_048_576;
+const API_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new().timeout(API_TIMEOUT).build()
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PullRequest {
@@ -121,7 +130,7 @@ pub fn pr_diff(remote: &str, token: &str, number: u64) -> Result<String, String>
         ),
         _ => return Err("Forja no reconocida.".into()),
     };
-    let mut req = ureq::get(&url).set("User-Agent", "StashMango");
+    let mut req = agent().get(&url).set("User-Agent", "StashMango");
     req = match repo.forge.as_str() {
         "github" => req
             .set("Authorization", &format!("Bearer {token}"))
@@ -129,10 +138,16 @@ pub fn pr_diff(remote: &str, token: &str, number: u64) -> Result<String, String>
         "gitlab" => req.set("PRIVATE-TOKEN", token),
         _ => req.set("Authorization", &format!("Bearer {token}")),
     };
-    let text = req.call().map_err(|e| e.to_string())?.into_string().map_err(|e| e.to_string())?;
-    if text.len() > 1_048_576 {
+    let resp = req.call().map_err(|e| e.to_string())?;
+    let mut buf = Vec::new();
+    resp.into_reader()
+        .take(MAX_DIFF_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if buf.len() as u64 > MAX_DIFF_BYTES {
         return Err("El diff del pull request pasa de 1 MB.".into());
     }
+    let text = String::from_utf8_lossy(&buf).into_owned();
     if repo.forge == "gitlab" {
         if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
             if let Some(changes) = json["changes"].as_array() {
@@ -297,7 +312,7 @@ fn bitbucket_merge(repo: &RemoteRepo, token: &str, number: u64) -> Result<(), St
 }
 
 fn get_json(url: &str, headers: &[(&str, &str)]) -> Result<serde_json::Value, String> {
-    let mut req = ureq::get(url).set("User-Agent", "StashMango");
+    let mut req = agent().get(url).set("User-Agent", "StashMango");
     for (key, value) in headers {
         req = req.set(key, value);
     }
@@ -308,7 +323,7 @@ fn get_json(url: &str, headers: &[(&str, &str)]) -> Result<serde_json::Value, St
 }
 
 fn post_json(url: &str, headers: &[(&str, &str)], body: serde_json::Value) -> Result<serde_json::Value, String> {
-    let mut req = ureq::post(url).set("User-Agent", "StashMango");
+    let mut req = agent().post(url).set("User-Agent", "StashMango");
     for (key, value) in headers {
         req = req.set(key, value);
     }
@@ -319,7 +334,7 @@ fn post_json(url: &str, headers: &[(&str, &str)], body: serde_json::Value) -> Re
 }
 
 fn put_json(url: &str, headers: &[(&str, &str)], body: serde_json::Value) -> Result<serde_json::Value, String> {
-    let mut req = ureq::put(url).set("User-Agent", "StashMango");
+    let mut req = agent().put(url).set("User-Agent", "StashMango");
     for (key, value) in headers {
         req = req.set(key, value);
     }
