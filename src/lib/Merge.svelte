@@ -16,16 +16,7 @@
   let resultEl;
   let theirsEl;
   let views = [];
-  let oursScroll = $state(0);
-  let theirsScroll = $state(0);
-  let resultScroll = $state(0);
-
-  function syncScroll(source, target) {
-    const ratio = source / (source === oursScroll ? oursEl?.scrollHeight : source === theirsScroll ? theirsEl?.scrollHeight : resultEl?.scrollHeight || 1);
-    if (target === oursScroll) oursEl?.scrollTo({ top: ratio * (oursEl.scrollHeight || 1) });
-    if (target === theirsScroll) theirsEl?.scrollTo({ top: ratio * (theirsEl.scrollHeight || 1) });
-    if (target === resultScroll) resultEl?.scrollTo({ top: ratio * (resultEl.scrollHeight || 1) });
-  }
+  let paneViews = {};
 
   function language() {
     if (path.endsWith(".rs")) return rust();
@@ -107,7 +98,7 @@
     return lines;
   }
 
-  function mount(node, text, editable) {
+  function mount(node, text, editable, pane) {
     const view = new EditorView({
       state: EditorState.create({
         doc: text,
@@ -127,8 +118,14 @@
           EditorView.domEventHandlers({
             scroll: (event, view) => {
               const el = view.scrollDOM;
-              if (el === oursEl) syncScroll(el.scrollTop, theirsScroll);
-              if (el === theirsEl) syncScroll(el.scrollTop, oursScroll);
+              const max = el.scrollHeight - el.clientHeight;
+              if (max <= 0) return;
+              const ratio = el.scrollTop / max;
+              for (const other of Object.values(paneViews)) {
+                if (!other || other === view) continue;
+                const target = other.scrollDOM;
+                target.scrollTop = ratio * (target.scrollHeight - target.clientHeight);
+              }
             },
           }),
         ],
@@ -136,6 +133,7 @@
       parent: node,
     });
     views.push(view);
+    paneViews[pane] = view;
     return view;
   }
 
@@ -149,18 +147,22 @@
     const start = untrack(() => result);
     views.forEach((view) => view.destroy());
     views = [];
+    paneViews = {};
     if (oursNode) {
-      const view = mount(oursNode, oursText, false);
+      const view = mount(oursNode, oursText, false, "ours");
       const diffLines = computeDiffLines(oursText, start);
       view.dispatch({ effects: setDiff.of({ lines: diffLines }) });
     }
-    if (resultNode) mount(resultNode, start, true);
+    if (resultNode) mount(resultNode, start, true, "result");
     if (theirsNode) {
-      const view = mount(theirsNode, theirsText, false);
+      const view = mount(theirsNode, theirsText, false, "theirs");
       const diffLines = computeDiffLines(theirsText, start);
       view.dispatch({ effects: setDiff.of({ lines: diffLines }) });
     }
-    return () => views.forEach((view) => view.destroy());
+    return () => {
+      views.forEach((view) => view.destroy());
+      paneViews = {};
+    };
   });
 </script>
 
