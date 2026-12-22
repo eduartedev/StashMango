@@ -1321,11 +1321,13 @@ pub fn create_branch_at(git: &Path, root: &Path, name: &str, sha: &str) -> Resul
 }
 
 pub fn delete_branch(git: &Path, root: &Path, name: &str) -> Result<(), String> {
+    check_branch(git, root, name)?;
     gitrun::run_ok(git, root, &["branch", "-D", name], &[], None)?;
     Ok(())
 }
 
 pub fn resolve_ref(git: &Path, root: &Path, name: &str) -> Result<String, String> {
+    check_sha(name)?;
     let out = gitrun::run_ok(git, root, &["rev-parse", name], &[], None)?;
     Ok(out.text().trim().to_string())
 }
@@ -1347,6 +1349,7 @@ pub fn branch_shas(git: &Path, root: &Path) -> Result<Vec<(String, String)>, Str
 }
 
 pub fn create_tag(git: &Path, root: &Path, name: &str, message: Option<&str>) -> Result<(), String> {
+    check_tag(git, root, name)?;
     let args = if let Some(msg) = message {
         vec!["tag", "-a", name, "-m", msg]
     } else {
@@ -1378,6 +1381,18 @@ pub fn switch_branch(git: &Path, root: &Path, name: &str) -> Result<(), String> 
     }
     gitrun::run_ok(git, root, &["switch", "--", name], &[], None)?;
     Ok(())
+}
+
+fn check_tag(git: &Path, root: &Path, name: &str) -> Result<(), String> {
+    if name.is_empty() || name.starts_with('-') || name.contains(['\n', '\r', ' ']) {
+        return Err("El nombre de la etiqueta no es válido.".into());
+    }
+    let out = gitrun::run(git, root, &["check-ref-format", &format!("refs/tags/{name}")], &[], None)?;
+    if out.ok() {
+        Ok(())
+    } else {
+        Err("El nombre de la etiqueta no es válido.".into())
+    }
 }
 
 pub fn check_branch(git: &Path, root: &Path, name: &str) -> Result<(), String> {
@@ -2164,14 +2179,14 @@ pub fn push_command_args(helper: &Path) -> Vec<String> {
 }
 
 fn check_sha(value: &str) -> Result<(), String> {
-    if value.len() < 4
-        || value.len() > 80
-        || !value.chars().all(|c| c.is_ascii_hexdigit() || c == '-' || c == '_' || c == '/' || c == '.')
+    // Acepta un SHA hex o un nombre de ref (rama/etiqueta) como destino.
+    // Los args van sin shell; esto solo evita flags y entradas rotas.
+    if value.is_empty()
+        || value.len() > 256
+        || value.starts_with('-')
+        || value.contains([' ', '\n', '\r', '\t', '\0'])
+        || value.contains("..")
     {
-        // Las ramas también llegan como destino de reset. check-ref-format cubre ramas;
-        // un SHA es hex. Aceptamos hex o un nombre de rama sin espacios.
-    }
-    if value.is_empty() || value.contains([' ', '\n', '\r', '\0']) || value.contains("..") {
         return Err("El destino no es válido.".into());
     }
     Ok(())
