@@ -1940,8 +1940,11 @@ pub fn sync(
         askpass_file = Some(path.clone());
         env.push(("STASHMANGO_SSH_PASS_FILE", path.to_string_lossy().to_string()));
         env.push(("SSH_ASKPASS", exe.to_string_lossy().to_string()));
-        env.push(("SSH_ASKPASS_REQUIRE", "force".into()));
         env.push(("DISPLAY", "1".into()));
+        // Sin tty ssh ya usa askpass; accept-new permite confirmar hosts
+        // nuevos sin tty en vez de fallar siempre.
+        let ssh = std::env::var("GIT_SSH_COMMAND").unwrap_or_else(|_| "ssh".into());
+        env.push(("GIT_SSH_COMMAND", format!("{ssh} -o StrictHostKeyChecking=accept-new")));
     }
     if let Some(profile_id) = profile_id {
         if profile_id.contains(['\n', '\r', '\0']) {
