@@ -464,7 +464,7 @@
       {#each refMenu.chips as chip (chip.kind + chip.label)}
         <button type="button" role="menuitem" aria-label="{chipKind(chip.kind)} {chip.label}" disabled={!refTarget(chip, branches)} onclick={() => chooseRef(chip)}>
           <span class="kind {chip.kind}" title={chipKind(chip.kind)}>{@render kindIcon(chip.kind)}</span>
-          <span class="ref-name">{chip.display ?? chip.label}</span>
+          <span class="ref-name">{chip.kind === "remote" ? chip.label : chip.display ?? chip.label}</span>
           {#if worktreeOf(chip)}
             <span class="kind worktree" title="Worktree: {worktreeOf(chip)}">{@render kindIcon("worktree")}</span>
           {/if}

@@ -50,6 +50,18 @@ test("la palomita marca la rama actual y, suelto, solo HEAD", () => {
   assert.deepEqual(loose, ["head"]);
 });
 
+test("simrefs remotas y duplicados no ensucian las pastillas", () => {
+  const chips = refChips("origin/HEAD -> origin/main, main, origin/main, HEAD");
+  assert.deepEqual(
+    chips.map((chip) => [chip.kind, chip.label]),
+    [
+      ["remote", "origin/HEAD"],
+      ["local", "main"],
+      ["head", "HEAD"],
+    ],
+  );
+});
+
 test("sin referencias no hay pastillas", () => {
   assert.deepEqual(refChips(""), []);
   assert.deepEqual(refChips(undefined), []);

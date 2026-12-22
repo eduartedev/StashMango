@@ -1,3 +1,12 @@
+function chipOf(label, title) {
+  if (label === "HEAD") return { kind: "head", label, title };
+  if (label.includes("/")) {
+    const display = label.startsWith("origin/") ? label.slice("origin/".length) : label;
+    return { kind: "remote", label, display, title };
+  }
+  return { kind: "local", label, title };
+}
+
 export function refChips(refs) {
   if (!refs) return [];
   const chips = refs
@@ -5,23 +14,24 @@ export function refChips(refs) {
     .map((item) => item.trim())
     .filter(Boolean)
     .flatMap((raw) => {
-      if (raw.startsWith("HEAD -> ")) {
-        const branch = raw.slice("HEAD -> ".length).trim();
-        const chips = [{ kind: "head", label: "HEAD", title: raw }];
-        if (branch) chips.push({ kind: "local", label: branch, title: branch });
-        return chips;
+      if (raw.includes(" -> ")) {
+        const [from, to] = raw.split(" -> ").map((part) => part.trim());
+        return [chipOf(from, raw), chipOf(to, to)].filter((chip) => chip.label);
       }
       if (raw.startsWith("tag: ")) {
         const label = raw.slice(5).trim();
-        return [{ kind: "tag", label, title: raw }];
+        return label ? [{ kind: "tag", label, title: raw }] : [];
       }
-      if (raw.includes("/")) {
-        const display = raw.startsWith("origin/") ? raw.slice("origin/".length) : raw;
-        return [{ kind: "remote", label: raw, display, title: raw }];
-      }
-      return [{ kind: "local", label: raw, title: raw }];
+      return [chipOf(raw, raw)];
     });
-  return joinOrigin(chips);
+  const seen = new Set();
+  return joinOrigin(chips).filter((chip) => {
+    if (!chip.label) return false;
+    const key = `${chip.kind}:${chip.label}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 function joinOrigin(chips) {
