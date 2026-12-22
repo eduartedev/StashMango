@@ -507,6 +507,13 @@
   }
 
   function commitMenuItems(commit) {
+    if (commit?.stash) {
+      return [
+        { id: "stash-apply", label: "Apply", icon: "stash" },
+        { id: "stash-pop", label: "Pop", icon: "undo" },
+        { id: "stash-drop", label: "Quitar", icon: "close", danger: true },
+      ];
+    }
     const items = [
       { id: "copy-hash", label: "Copiar hash", icon: "copy" },
       { id: "copy-msg", label: "Copiar mensaje", icon: "copy" },
@@ -535,6 +542,14 @@
     const commit = commitMenu?.commit;
     commitMenu = null;
     if (!commit) return;
+    if (commit.stash) {
+      if (id === "stash-apply" || id === "stash-pop") {
+        fail(() => runStash(id === "stash-apply" ? "apply" : "pop", commit.stashId));
+      } else if (id === "stash-drop") {
+        ask(`Quitar ${commit.stashId}.`, () => runStash("drop", commit.stashId));
+      }
+      return;
+    }
     const sep = id.indexOf(":");
     const action = sep < 0 ? id : id.slice(0, sep);
     const arg = sep < 0 ? "" : id.slice(sep + 1);
@@ -988,10 +1003,12 @@
   let branchToSha = $state(new Map());
   let branchSections = $derived(branchRows(branchRefs, closedFolders, { gitflow, query: branchQuery }));
   let stashList = $derived(stashRows(stashes));
+  let hasStashable = $derived((info?.files || []).some((file) => file.staged || file.unstaged));
+  let hasStaged = $derived((info?.files || []).some((file) => file.staged && !file.conflict));
 
-  async function saveStash() {
+  async function saveStash(staged = false) {
     const filled = (fillTemplate(templates.stash, workVars({ summary: message })) || message || "stash").replace(/\s+/g, " ").trim();
-    await call("stash_push", { message: filled });
+    await call("stash_push", { message: filled, staged });
     await loadRepo();
   }
 
@@ -1332,6 +1349,7 @@
       <button onclick={() => fail(() => doNetwork("fetch"))}>{@render icon("fetch")}{#if preferences.showToolbarLabels} Fetch{/if}</button>
       <button onclick={() => fail(() => doNetwork("pull"))}>{@render icon("pull")}{#if preferences.showToolbarLabels} Pull{/if}</button>
       <button class="primary" onclick={() => fail(() => doNetwork("push"))}>{@render icon("push")}{#if preferences.showToolbarLabels} Push{/if}</button>
+      <button onclick={() => fail(saveStash)} disabled={!hasStashable} title="Guardar todos los cambios en stash">{@render icon("stash")}{#if preferences.showToolbarLabels} Stash{/if}</button>
     </div>
   </header>
   {/if}
@@ -2198,7 +2216,10 @@
           {/each}
           <div class="commit-box">
             <textarea rows="3" placeholder="Mensaje del commit" bind:value={message}></textarea>
-            <button class="primary" disabled={!message.trim()} onclick={() => fail(async () => { const filled = fillTemplate(message, workVars()) || message.trim(); await call("commit", { message: filled }); message = fillTemplate(templates.commit, workVars()) || ""; await loadRepo(); })}>Commit</button>
+            <div class="commit-actions">
+              <button class="primary" disabled={!message.trim()} onclick={() => fail(async () => { const filled = fillTemplate(message, workVars()) || message.trim(); await call("commit", { message: filled }); message = fillTemplate(templates.commit, workVars()) || ""; await loadRepo(); })}>Commit</button>
+              <button type="button" disabled={!hasStaged} title="Guardar en stash solo los cambios añadidos al índice" onclick={() => fail(() => saveStash(true))}>Stash</button>
+            </div>
           </div>
         </div>
         {#if conflict?.too_big}
@@ -2408,8 +2429,8 @@
       onclick={(event) => event.stopPropagation()}
       onkeydown={(event) => { if (event.key === "Escape") commitMenu = null; }}
     >
-      <p class="kicker">Commit</p>
-      <p class="context-name">{commitMenu.commit.id.slice(0, 7)} · {commitMenu.commit.summary}</p>
+      <p class="kicker">{commitMenu.commit.stash ? "Stash" : "Commit"}</p>
+      <p class="context-name">{commitMenu.commit.stash ? commitMenu.commit.stashId : commitMenu.commit.id.slice(0, 7)} · {commitMenu.commit.summary}</p>
       {#each commitMenuItems(commitMenu.commit) as item (item.id)}
         <button type="button" role="menuitem" class:danger={item.danger} onclick={() => runCommitAction(item.id)}>
           {@render icon(item.icon)}

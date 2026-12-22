@@ -347,9 +347,9 @@ fn stash_refs(state: State<AppState>) -> Result<Vec<ops::StashRef>, String> {
 }
 
 #[tauri::command(async)]
-fn stash_push(state: State<AppState>, message: String) -> Result<ops::RepoInfo, String> {
+fn stash_push(state: State<AppState>, message: String, staged: Option<bool>) -> Result<ops::RepoInfo, String> {
     let root = repo_path(&state)?;
-    ops::stash_push(&state.git.bin, &root, &message)?;
+    ops::stash_push(&state.git.bin, &root, &message, staged.unwrap_or(false))?;
     ops::info(&state.git.bin, &root)
 }
 

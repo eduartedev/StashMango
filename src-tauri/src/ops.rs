@@ -1626,11 +1626,16 @@ pub fn stash_refs(git: &Path, root: &Path) -> Result<Vec<StashRef>, String> {
     Ok(list)
 }
 
-pub fn stash_push(git: &Path, root: &Path, message: &str) -> Result<(), String> {
+pub fn stash_push(git: &Path, root: &Path, message: &str, staged: bool) -> Result<(), String> {
     if message.contains(['\n', '\r', '\0']) {
         return Err("El mensaje del stash no es válido.".into());
     }
-    gitrun::run_ok(git, root, &["stash", "push", "-m", message], &[], None)?;
+    let mut args = vec!["stash", "push"];
+    if staged {
+        args.push("--staged");
+    }
+    args.extend(["-m", message]);
+    gitrun::run_ok(git, root, &args, &[], None)?;
     Ok(())
 }
 

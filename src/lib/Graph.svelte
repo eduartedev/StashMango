@@ -37,6 +37,7 @@
   const tonesPastel = ["#fab1a0", "#74b9ff", "#55efc4", "#ffeaa7", "#a29bfe", "#fd79a8", "#81ecec", "#ff7675", "#74b9ff", "#dfe6e9"];
   const tonesDark = ["#2d3436", "#636e72", "#b2bec3", "#dfe6e9", "#74b9ff", "#81ecec", "#55efc4", "#ffeaa7", "#fab1a0", "#ff7675"];
   const tonesNeon = ["#00ff9f", "#00e5ff", "#ff00ff", "#ffff00", "#ff0099", "#00ff00", "#ff6600", "#6600ff", "#00ffff", "#ff3300"];
+  const stashColor = "#2ec8c0";
 
   const palettes = [tones, tonesAlt, tonesVibrant, tonesPastel, tonesDark, tonesNeon];
   let activeTones = $derived(preferences?.graphColorIndex != null ? palettes[preferences.graphColorIndex % palettes.length] : tones);
@@ -251,9 +252,9 @@
     {#each rows as commit (commit.id)}
       {@const filteredRefs = preferences?.showBranchesInGraph ? filterRefs(commit.refs, preferences?.graphBranchVisibility) : []}
       {@const packed = packRefs(refChips(filteredRefs))}
-      <div class="refcell" class:selected={selected === commit.id} class:pending={commit.pending} class:stash={commit.stash} style:--lane-color={commit.pending || commit.stash ? "#f5b942" : tone(commit.lane)} role="presentation">
+      <div class="refcell" class:selected={selected === commit.id} class:pending={commit.pending} class:stash={commit.stash} style:--lane-color={commit.pending ? "#f5b942" : commit.stash ? stashColor : tone(commit.lane)} role="presentation">
         {#if commit.stash}
-          <span class="label stash" title={commit.summary}>
+          <span class="label stash" title={commit.summary} oncontextmenu={(event) => { event.preventDefault(); onmenu?.(event, commit); }}>
             <span class="stash-dot"></span>
             <span class="name">{commit.stashId}</span>
           </span>
@@ -306,7 +307,7 @@
       <rect x="0" y={rows.findIndex((commit) => commit.id === selected) * row} {width} height={row} fill="#2a1c0c" />
     {/if}
     {#each rows as commit, index}
-      <rect x="0" y={index * row} {width} height={row} fill={commit.pending ? "#f5b942" : tone(commit.lane)} opacity={commit.pending ? "0.07" : "0.05"} />
+      <rect x="0" y={index * row} {width} height={row} fill={commit.pending ? "#f5b942" : commit.stash ? stashColor : tone(commit.lane)} opacity={commit.pending ? "0.07" : "0.05"} />
     {/each}
     {#each rows as commit, index}
       {#each commit.parent_lanes as parentLane, parentIndex}
@@ -314,7 +315,7 @@
         {#if laneFits(commit.lane, fit) && laneFits(parentLane, fit)}
         <path
           d={edge(x(commit.lane), y(index), x(parentLane), parent >= 0 ? y(parent) : y(index) + row)}
-          stroke={commit.stash ? "#f5b942" : tone(parentLane)}
+          stroke={commit.stash ? stashColor : tone(parentLane)}
           stroke-width="3"
           stroke-linecap="round"
           stroke-dasharray={commit.stash ? "8 5" : undefined}
@@ -326,11 +327,13 @@
     {/each}
     {#each rows as commit, index}
       {#if laneFits(commit.lane, fit)}
+      {@const cx = x(commit.lane)}
+      {@const cy = y(index)}
       <g
         role="button"
         tabindex="0"
         onclick={() => { if (!commit.stash && (!commit.pending || commit.pendingCurrent)) onselect(commit); }}
-        oncontextmenu={(event) => { event.preventDefault(); if (!commit.pending && !commit.stash) onmenu?.(event, commit); }}
+        oncontextmenu={(event) => { event.preventDefault(); if (!commit.pending) onmenu?.(event, commit); }}
         onkeydown={(event) => event.key === "Enter" && !commit.stash && (!commit.pending || commit.pendingCurrent) && onselect(commit)}
       >
         {#if selected === commit.id}
@@ -339,7 +342,17 @@
         {#if commit.pending}
           <rect x={x(commit.lane) - 6} y={y(index) - 6} width="12" height="12" rx="2.5" fill="#f5b942" stroke={commit.pendingCurrent && pendingConflicts ? "#e85d4c" : "#0a0908"} stroke-width="2" />
         {:else if commit.stash}
-          <circle cx={x(commit.lane)} cy={y(index)} r="6" fill="#14110d" stroke="#f5b942" stroke-width="2.5" stroke-dasharray="3.5 2.5" />
+          <g>
+            <rect x={cx - 6} y={cy - 6} width="12" height="12" rx="2.5" fill="#14110d" stroke={stashColor} stroke-width="2" />
+            <path
+              d="M{cx - 3.75} {cy - 1.35}h7.5v5.1h-7.5zM{cx - 3.75} {cy - 1.35}l3.75-2.4 3.75 2.4M{cx} {cy - 3.75}v7.5"
+              fill="none"
+              stroke={stashColor}
+              stroke-width="1.3"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </g>
         {:else}
           <circle cx={x(commit.lane)} cy={y(index)} r={selected === commit.id ? 8 : 6} fill={tone(commit.lane)} stroke="#0a0908" stroke-width="2" />
         {/if}
@@ -366,11 +379,11 @@
           class:pending={commit.pending}
           class:stash={commit.stash}
           class:highlighted={isRowHighlighted(commit)}
-          style:--lane-color={commit.pending || commit.stash ? "#f5b942" : tone(commit.lane)}
+          style:--lane-color={commit.pending ? "#f5b942" : commit.stash ? stashColor : tone(commit.lane)}
           draggable={id === "message" && !commit.pending && !commit.stash}
           ondragstart={(event) => event.dataTransfer?.setData("text/plain", `commit:${commit.id}`)}
           onclick={() => { if (!commit.stash && (!commit.pending || commit.pendingCurrent)) onselect(commit); }}
-          oncontextmenu={(event) => { event.preventDefault(); if (!commit.pending && !commit.stash) onmenu?.(event, commit); }}
+          oncontextmenu={(event) => { event.preventDefault(); if (!commit.pending) onmenu?.(event, commit); }}
         >
           {#if id === "message"}<span class="summary">{commit.summary}</span>
           {:else if id === "author"}
@@ -568,7 +581,7 @@
     flex: none;
     width: 8px;
     height: 8px;
-    border-radius: 50%;
+    border-radius: 2px;
     border: 1.6px dashed #2ec8c0;
   }
   .commit-row.stash .summary { color: #9fd8d0; font-style: italic; }
