@@ -28,6 +28,8 @@
     stashRefs = [],
     pendingConflicts = 0,
     preferences = null,
+    scrollTop = 0,
+    viewportHeight = 800,
   } = $props();
   let refMenu = $state(null);
   const row = 36;
@@ -146,6 +148,16 @@
     for (const commit of rows) map.set(commit.id, refChips(commit.refs));
     return map;
   });
+  let indexById = $derived.by(() => {
+    const map = new Map();
+    rows.forEach((commit, index) => map.set(commit.id, index));
+    return map;
+  });
+  const ROW_BUFFER = 24;
+  let viewStart = $derived(Math.max(0, Math.floor(scrollTop / row) - ROW_BUFFER));
+  let viewEnd = $derived(Math.min(rows.length, Math.ceil((scrollTop + viewportHeight) / row) + ROW_BUFFER));
+  let visible = $derived(rows.slice(viewStart, viewEnd));
+  let selectedIndex = $derived(indexById.get(selected) ?? -1);
   let fit = $derived(graphFit(laneCount, graphWidth));
 
   function x(lane) {
@@ -250,7 +262,8 @@
   <div class="body">
   {#if fields.includes("refs")}
   <div class="refcol">
-    {#each rows as commit (commit.id)}
+    <div class="spacer" style:height="{viewStart * row}px"></div>
+    {#each visible as commit (commit.id)}
       {@const chips = chipsById.get(commit.id) || []}
       {@const filteredRefs = preferences?.showBranchesInGraph ? filterRefs(chips, preferences?.graphBranchVisibility) : []}
       {@const packed = packRefs(refChips(filteredRefs))}
@@ -292,6 +305,7 @@
         {/if}
       </div>
     {/each}
+    <div class="spacer" style:height="{(rows.length - viewEnd) * row}px"></div>
   </div>
   {/if}
   {#if fields.includes("graph")}
@@ -305,16 +319,17 @@
   </div>
   {:else}
   <svg {width} height={height} role="img" aria-label="Grafo de commits">
-    {#if rows.findIndex((commit) => commit.id === selected) >= 0}
-      <rect x="0" y={rows.findIndex((commit) => commit.id === selected) * row} {width} height={row} fill="#2a1c0c" />
+    {#if selectedIndex >= 0}
+      <rect x="0" y={selectedIndex * row} {width} height={row} fill="#2a1c0c" />
     {/if}
-    {#each rows as commit, index}
+    {#each visible as commit, i (commit.id)}
+      {@const index = viewStart + i}
       <rect x="0" y={index * row} {width} height={row} fill={commit.pending ? "#f5b942" : commit.stash ? stashColor : tone(commit.lane)} opacity={commit.pending ? "0.07" : "0.05"} />
     {/each}
     {#each rows as commit, index}
       {#each commit.parent_lanes as parentLane, parentIndex}
-        {@const parent = rows.findIndex((item) => item.id === commit.parents[parentIndex])}
-        {#if laneFits(commit.lane, fit) && laneFits(parentLane, fit)}
+        {@const parent = indexById.get(commit.parents[parentIndex]) ?? -1}
+        {#if laneFits(commit.lane, fit) && laneFits(parentLane, fit) && index < viewEnd && Math.max(parent, index) >= viewStart}
         <path
           d={edge(x(commit.lane), y(index), x(parentLane), parent >= 0 ? y(parent) : y(index) + row)}
           stroke={commit.stash ? stashColor : tone(parentLane)}
@@ -327,7 +342,8 @@
         {/if}
       {/each}
     {/each}
-    {#each rows as commit, index}
+    {#each visible as commit, i (commit.id)}
+      {@const index = viewStart + i}
       {#if laneFits(commit.lane, fit)}
       {@const cx = x(commit.lane)}
       {@const cy = y(index)}
@@ -373,7 +389,8 @@
   {/if}
   {#each ["message", "author", "date", "hash"].filter((id) => fields.includes(id) && (preferences ? (id === "message" ? preferences.showMessageInGraph : id === "author" ? preferences.showAuthorInGraph : id === "date" ? preferences.showDateInGraph : true) : true)) as id (id)}
     <div class="rows">
-      {#each rows as commit (commit.id)}
+      <div class="spacer" style:height="{viewStart * row}px"></div>
+      {#each visible as commit (commit.id)}
         <button
           type="button"
           class="commit-row {id}"
@@ -403,6 +420,7 @@
           {/if}
         </button>
       {/each}
+      <div class="spacer" style:height="{(rows.length - viewEnd) * row}px"></div>
     </div>
   {/each}
   </div>
@@ -662,6 +680,7 @@
     font-size: 12px;
   }
   .body > svg { display: block; }
+  .spacer { flex: none; width: 100%; }
   .rows { min-width: 0; }
   .commit-row, .label, .more, .layout {
     box-sizing: border-box;

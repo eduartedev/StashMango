@@ -106,6 +106,8 @@
   let serviceTokens = $state(emptyServiceTokens());
   let serviceSaved = $state(emptyServiceSaved());
   let autoFetchError = "";
+  let graphScrollTop = $state(0);
+  let graphViewport = $state(800);
 
   async function boot() {
     try {
@@ -363,6 +365,7 @@
 
   function onScroll(event) {
     const el = event.currentTarget;
+    graphScrollTop = el.scrollTop;
     if (el.scrollTop + el.clientHeight > el.scrollHeight - 40) more();
   }
 
@@ -2054,7 +2057,7 @@
     </section>
   {:else if info}
     <div class="work" class:detail-shut={!columns.detail} style:--detail="{columns.detailWidth}px">
-      <main class="graph-wrap" class:stage-open={Boolean((conflict && !conflict.too_big) || diff)} onscroll={onScroll}>
+      <main class="graph-wrap" class:stage-open={Boolean((conflict && !conflict.too_big) || diff)} onscroll={onScroll} bind:clientHeight={graphViewport}>
         {#if conflict && !conflict.too_big}
           <div class="merge-stage">
             <div class="merge-head">
@@ -2154,6 +2157,8 @@
             {stashRefs}
             pendingConflicts={info.files.filter((file) => file.conflict).length}
             {preferences}
+            scrollTop={graphScrollTop}
+            viewportHeight={graphViewport}
           />
           {#if !done}<button onclick={more}>Más historial</button>{/if}
         {/if}
