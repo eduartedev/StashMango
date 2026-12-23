@@ -10,7 +10,6 @@ test("separa HEAD, la rama, la etiqueta y el remoto", () => {
       ["head", "HEAD"],
       ["local", "main"],
       ["tag", "1.6.1.0"],
-      ["remote", "origin/HEAD"],
     ],
   );
   assert.equal(chips.find((chip) => chip.label === "main").synced, true);
@@ -57,9 +56,33 @@ test("simrefs remotas y duplicados no ensucian las pastillas", () => {
   assert.deepEqual(
     chips.map((chip) => [chip.kind, chip.label]),
     [
-      ["remote", "origin/HEAD"],
       ["local", "main"],
       ["head", "HEAD"],
+    ],
+  );
+});
+
+test("una rama local con slash no se confunde con un remoto", () => {
+  const locals = ["feature/cotizador-v2", "main"];
+  const chips = refChips("feature/cotizador-v2, origin/feature/cotizador-v2, main, origin/main", locals);
+  assert.deepEqual(
+    chips.map((chip) => [chip.kind, chip.label]),
+    [
+      ["local", "feature/cotizador-v2"],
+      ["local", "main"],
+    ],
+  );
+  assert.equal(chips[0].synced, true);
+  assert.equal(chips[1].synced, true);
+});
+
+test("origin/HEAD no sale como pastilla aparte", () => {
+  const chips = refChips("HEAD -> main, origin/HEAD -> origin/main, origin/main, main");
+  assert.deepEqual(
+    chips.map((chip) => [chip.kind, chip.label]),
+    [
+      ["head", "HEAD"],
+      ["local", "main"],
     ],
   );
 });

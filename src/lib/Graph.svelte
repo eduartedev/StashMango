@@ -145,7 +145,7 @@
   let laneCount = $derived(rows.length ? Math.max(...rows.map((commit) => commit.lane)) + 1 : 0);
   let chipsById = $derived.by(() => {
     const map = new Map();
-    for (const commit of rows) map.set(commit.id, refChips(commit.refs));
+    for (const commit of rows) map.set(commit.id, refChips(commit.refs, branches));
     return map;
   });
   let indexById = $derived.by(() => {
@@ -218,12 +218,14 @@
 
   function openRefs(event, chips) {
     event.stopPropagation();
+    const items = chips.filter((chip) => chip.kind !== "head");
+    if (!items.length) return;
     const rect = event.currentTarget.getBoundingClientRect();
     const place = menuPosition(rect.left, rect.bottom + 6, 280, 220, {
       width: window.innerWidth,
       height: window.innerHeight,
     });
-    refMenu = { ...place, chips };
+    refMenu = { ...place, chips: items };
   }
 
   function chooseRef(chip) {
@@ -304,7 +306,7 @@
             {#if isCurrentRef(packed.shown, current)}
               <svg class="mark" viewBox="0 0 16 16" aria-label="Estás aquí"><path d="M3.2 8.4 6.4 11.6 12.8 4.4" /></svg>
             {/if}
-            <span class="name">{packed.shown.kind === "remote" ? packed.shown.label : packed.shown.display ?? packed.shown.label}</span>
+            <span class="name">{packed.shown.display ?? packed.shown.label}</span>
             <span class="glyphs">
               {@render kindIcon(packed.shown.kind === "head" ? "local" : packed.shown.kind)}
               {#if packed.shown.synced}{@render kindIcon("remote")}{/if}
@@ -464,7 +466,7 @@
       {#each refMenu.chips as chip (chip.kind + chip.label)}
         <button type="button" role="menuitem" aria-label="{chipKind(chip.kind)} {chip.label}" disabled={!refTarget(chip, branches)} onclick={() => chooseRef(chip)}>
           <span class="kind {chip.kind}" title={chipKind(chip.kind)}>{@render kindIcon(chip.kind)}</span>
-          <span class="ref-name">{chip.kind === "remote" ? chip.label : chip.display ?? chip.label}</span>
+          <span class="ref-name">{chip.display ?? chip.label}</span>
           {#if worktreeOf(chip)}
             <span class="kind worktree" title="Worktree: {worktreeOf(chip)}">{@render kindIcon("worktree")}</span>
           {/if}
@@ -600,6 +602,8 @@
     white-space: nowrap;
   }
   .label.tag { color: #b7d36a; }
+  .label.head { color: #f4ede0; font-style: italic; }
+  .label.head .glyphs { color: #f4ede0; }
   .label.remote { color: #93a7c4; }
   .label.worktree { color: #c9a0e0; }
   .label.pending {
