@@ -304,7 +304,7 @@
             {#if isCurrentRef(packed.shown, current)}
               <svg class="mark" viewBox="0 0 16 16" aria-label="Estás aquí"><path d="M3.2 8.4 6.4 11.6 12.8 4.4" /></svg>
             {/if}
-            <span class="name">{packed.shown.display ?? packed.shown.label}</span>
+            <span class="name">{packed.shown.kind === "remote" ? packed.shown.label : packed.shown.display ?? packed.shown.label}</span>
             <span class="glyphs">
               {@render kindIcon(packed.shown.kind === "head" ? "local" : packed.shown.kind)}
               {#if packed.shown.synced}{@render kindIcon("remote")}{/if}
