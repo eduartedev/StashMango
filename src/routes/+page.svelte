@@ -520,13 +520,14 @@
     const items = [
       { id: "copy-hash", label: "Copiar hash", icon: "copy" },
       { id: "copy-msg", label: "Copiar mensaje", icon: "copy" },
+      { id: "checkout", label: "Ir a este commit", icon: "switch" },
       { id: "branch", label: "Nueva rama aquí", icon: "plus" },
       { id: "tag", label: "Crear etiqueta aquí", icon: "folder" },
       { id: "cherry", label: "Cherry-pick", icon: "play" },
       { id: "reset", label: "Reset hard aquí", icon: "undo", danger: true },
     ];
     const current = info?.branch || "";
-    const chips = refChips(commit?.refs);
+    const chips = refChips(commit?.refs, branches);
     const namesFromRefs = chips.filter((chip) => chip.kind === "local" && chip.label !== "HEAD").map((chip) => chip.label);
     const namesFromMap = [...branchToSha.entries()].filter(([_, sha]) => sha === commit.id).map(([name]) => name);
     const names = [...new Set([...namesFromRefs, ...namesFromMap])];
@@ -603,6 +604,13 @@
     if (id === "copy-msg") {
       await navigator.clipboard.writeText(commit.summary || "");
       notice = "Mensaje copiado";
+      return;
+    }
+    if (id === "checkout") {
+      ask(`¿Ir al commit ${commit.id.slice(0, 7)} (${commit.summary})? HEAD queda fuera de cualquier rama.`, async () => {
+        await call("checkout_commit", { sha: commit.id });
+        await loadRepo();
+      });
       return;
     }
     if (id === "branch") {

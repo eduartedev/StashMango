@@ -282,6 +282,13 @@ fn create_branch_at(state: State<AppState>, name: String, sha: String) -> Result
 }
 
 #[tauri::command(async)]
+fn checkout_commit(state: State<AppState>, sha: String) -> Result<ops::RepoInfo, String> {
+    let root = repo_path(&state)?;
+    ops::checkout_commit(&state.git.bin, &root, &sha)?;
+    ops::info(&state.git.bin, &root)
+}
+
+#[tauri::command(async)]
 fn switch_branch(state: State<AppState>, name: String) -> Result<ops::RepoInfo, String> {
     let root = repo_path(&state)?;
     ops::switch_branch(&state.git.bin, &root, &name)?;
@@ -734,6 +741,7 @@ pub fn run() {
             resolve_ref,
             branch_shas,
             repo_log,
+            checkout_commit,
             switch_branch,
             worktrees,
             add_worktree,

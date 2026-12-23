@@ -1359,6 +1359,11 @@ pub fn create_tag(git: &Path, root: &Path, name: &str, message: Option<&str>) ->
     Ok(())
 }
 
+pub fn checkout_commit(git: &Path, root: &Path, sha: &str) -> Result<(), String> {
+    check_sha(sha)?;
+    gitrun::run_ok(git, root, &["checkout", sha], &[], None).map(|_| ())
+}
+
 pub fn switch_branch(git: &Path, root: &Path, name: &str) -> Result<(), String> {
     check_branch(git, root, name)?;
     let dirty = abort_if_busy(git, root)?;
