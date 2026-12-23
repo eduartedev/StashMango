@@ -20,9 +20,11 @@ test("la local y origin/main se juntan; si el remoto va solo, se queda", () => {
   const together = refChips("origin/develop, develop");
   assert.deepEqual(together.map((chip) => [chip.kind, chip.label]), [["local", "develop"]]);
   assert.equal(together[0].synced, true);
+  assert.equal(together.length, 1);
   const apart = refChips("origin/develop");
   assert.deepEqual(apart.map((chip) => [chip.kind, chip.label]), [["remote", "origin/develop"]]);
   assert.equal(apart[0].synced, undefined);
+  assert.equal(apart.length, 1);
 });
 
 test("varias etiquetas dejan una visible y el resto aparte", () => {

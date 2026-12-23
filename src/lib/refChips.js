@@ -9,6 +9,7 @@ function chipOf(label, title) {
 
 export function refChips(refs) {
   if (!refs) return [];
+  const seen = new Set();
   const chips = refs
     .split(",")
     .map((item) => item.trim())
@@ -23,15 +24,15 @@ export function refChips(refs) {
         return label ? [{ kind: "tag", label, title: raw }] : [];
       }
       return [chipOf(raw, raw)];
+    })
+    .filter((chip) => {
+      if (!chip.label) return false;
+      const key = `${chip.kind}:${chip.label}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
     });
-  const seen = new Set();
-  return joinOrigin(chips).filter((chip) => {
-    if (!chip.label) return false;
-    const key = `${chip.kind}:${chip.label}`;
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
+  return joinOrigin(chips);
 }
 
 function joinOrigin(chips) {
