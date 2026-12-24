@@ -846,3 +846,44 @@ fn replay_refuses_dirty_worktree() {
     let now = gitrun::run_ok(&git, dir.path(), &["rev-parse", "HEAD"], &[], None).unwrap();
     assert_eq!(now.text().trim(), head);
 }
+
+#[test]
+fn replay_rolls_back_when_a_pick_conflicts() {
+    let (git, dir) = repo();
+    commit_file(&git, dir.path(), "a.txt", "base\n", "init");
+    let base = gitrun::run_ok(&git, dir.path(), &["rev-parse", "HEAD"], &[], None)
+        .unwrap()
+        .text()
+        .trim()
+        .to_string();
+    commit_file(&git, dir.path(), "a.txt", "A\n", "A");
+    let sha_a = gitrun::run_ok(&git, dir.path(), &["rev-parse", "HEAD"], &[], None)
+        .unwrap()
+        .text()
+        .trim()
+        .to_string();
+    run(&git, dir.path(), &["checkout", "-b", "otra", &base]);
+    commit_file(&git, dir.path(), "a.txt", "B\n", "B");
+    let sha_b = gitrun::run_ok(&git, dir.path(), &["rev-parse", "HEAD"], &[], None)
+        .unwrap()
+        .text()
+        .trim()
+        .to_string();
+    run(&git, dir.path(), &["checkout", "main"]);
+    let saved = gitrun::run_ok(&git, dir.path(), &["rev-parse", "HEAD"], &[], None)
+        .unwrap()
+        .text()
+        .trim()
+        .to_string();
+    assert_eq!(saved, sha_a);
+    let step = |sha: &str| ops::ReplayStep {
+        sha: sha.to_string(),
+        action: "pick".into(),
+        message: None,
+    };
+    let err = ops::replay(&git, dir.path(), &base, &[step(&sha_b), step(&sha_a)]).unwrap_err();
+    assert!(!err.is_empty());
+    let now = gitrun::run_ok(&git, dir.path(), &["rev-parse", "HEAD"], &[], None).unwrap();
+    assert_eq!(now.text().trim(), saved);
+    assert!(ops::status(&git, dir.path()).unwrap().is_empty());
+}

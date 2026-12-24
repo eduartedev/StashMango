@@ -1779,18 +1779,23 @@ pub fn replay(git: &Path, root: &Path, base: &str, steps: &[ReplayStep]) -> Resu
     if let Err(err) = gitrun::run_ok(git, root, &["reset", "--hard", base], &[], None) {
         return Err(err);
     }
+    let result = replay_steps(git, root, steps);
+    if result.is_err() {
+        let _ = gitrun::run_ok(git, root, &["reset", "--hard", &saved], &[], None);
+    }
+    result
+}
+
+fn replay_steps(git: &Path, root: &Path, steps: &[ReplayStep]) -> Result<(), String> {
     for step in steps {
         if step.action == "drop" {
             continue;
         }
         if step.action != "pick" && step.action != "reword" {
-            let _ = gitrun::run(git, root, &["reset", "--hard", &saved], &[], None);
             return Err("La acción de rebase no es válida.".into());
         }
         check_sha(&step.sha)?;
-        if let Err(err) = gitrun::run_ok(git, root, &["cherry-pick", &step.sha], &[], None) {
-            return Err(err);
-        }
+        gitrun::run_ok(git, root, &["cherry-pick", &step.sha], &[], None)?;
         if step.action == "reword" {
             let message = step.message.clone().unwrap_or_default();
             if message.trim().is_empty() {
@@ -2117,7 +2122,8 @@ pub fn amend_message(git: &Path, root: &Path, sha: &str, message: &str) -> Resul
         .text()
         .trim()
         .to_string();
-    if target == head_sha(git, root)? {
+    let original = head_sha(git, root)?;
+    if target == original {
         if status(git, root)?.iter().any(|f| f.staged || f.conflict) {
             return Err("Hay cambios preparados; sácalos del stage antes de enmendar.".into());
         }
@@ -2144,9 +2150,17 @@ pub fn amend_message(git: &Path, root: &Path, sha: &str, message: &str) -> Resul
         .filter(|l| !l.is_empty())
         .collect();
     gitrun::run_ok(git, root, &["reset", "--hard", &target], &[], None)?;
-    gitrun::run_ok(git, root, &["commit", "--amend", "-F", "-"], &[], Some(message.as_bytes()))?;
+    let result = amend_ancestors(git, root, message.as_bytes(), &descendants);
+    if result.is_err() {
+        let _ = gitrun::run_ok(git, root, &["reset", "--hard", &original], &[], None);
+    }
+    result
+}
+
+fn amend_ancestors(git: &Path, root: &Path, message: &[u8], descendants: &[String]) -> Result<(), String> {
+    gitrun::run_ok(git, root, &["commit", "--amend", "-F", "-"], &[], Some(message))?;
     for sha in descendants {
-        gitrun::run_ok(git, root, &["cherry-pick", &sha], &[], None)?;
+        gitrun::run_ok(git, root, &["cherry-pick", sha], &[], None)?;
     }
     Ok(())
 }

@@ -101,12 +101,15 @@ pub fn credential_get(input: &str) -> Result<String, String> {
     let Some(host) = host else {
         return Ok(String::new());
     };
+    let protocol = protocol.unwrap_or_else(|| "https".into());
+    if protocol != "https" {
+        return Ok(String::new());
+    }
     let profile = std::env::var("STASHMANGO_PROFILE").unwrap_or_else(|_| "default".into());
     let Some(token) = read_token(&profile, &host)? else {
         return Ok(String::new());
     };
     let user = username.unwrap_or_else(|| "git".into());
-    let protocol = protocol.unwrap_or_else(|| "https".into());
     Ok(format!(
         "protocol={protocol}\nhost={host}\nusername={user}\npassword={token}\n"
     ))
