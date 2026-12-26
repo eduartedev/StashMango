@@ -385,13 +385,15 @@ fn stash_drop(state: State<AppState>, id: String, confirm: bool) -> Result<Vec<S
 fn merge(state: State<AppState>, branch: String, message: Option<String>) -> Result<ops::RepoInfo, String> {
     let root = repo_path(&state)?;
     let out = ops::merge(&state.git.bin, &root, &branch, message.as_deref().unwrap_or(""))?;
-    if !out.ok() {
-        let err = out.err_text().to_lowercase();
-        if !err.contains("conflict") && !err.contains("automatic merge failed") {
-            return Err(out.err_text());
-        }
+    if !out.ok() && !merge_keeps_conflict(&out.err_text()) {
+        return Err(out.err_text());
     }
     ops::info(&state.git.bin, &root)
+}
+
+fn merge_keeps_conflict(err: &str) -> bool {
+    let err = err.to_lowercase();
+    err.contains("conflict") || err.contains("automatic merge failed")
 }
 
 #[tauri::command(async)]
@@ -671,7 +673,7 @@ pub fn credential(action: &str) {
 
 #[cfg(test)]
 mod tests {
-    use super::{store_undo, take_undo};
+    use super::{merge_keeps_conflict, store_undo, take_undo};
     use std::collections::HashMap;
     use std::path::PathBuf;
 
@@ -685,6 +687,22 @@ mod tests {
         assert_eq!(take_undo(&mut map, &first).as_deref(), Some("aaa"));
         assert_eq!(map.get(&second).map(String::as_str), Some("bbb"));
         assert!(take_undo(&mut map, &first).is_none());
+    }
+
+    #[test]
+    fn merge_only_swallows_a_real_conflict() {
+        assert!(merge_keeps_conflict(
+            "CONFLICT (content): Merge conflict in a.txt"
+        ));
+        assert!(merge_keeps_conflict(
+            "Automatic merge failed; fix conflicts and then commit the result."
+        ));
+        assert!(!merge_keeps_conflict(
+            "fatal: refusing to merge unrelated histories"
+        ));
+        assert!(!merge_keeps_conflict(
+            "error: Your local changes to the following files would be overwritten by merge"
+        ));
     }
 }
 

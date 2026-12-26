@@ -887,3 +887,23 @@ fn replay_rolls_back_when_a_pick_conflicts() {
     assert_eq!(now.text().trim(), saved);
     assert!(ops::status(&git, dir.path()).unwrap().is_empty());
 }
+
+#[test]
+fn amend_message_rolls_back_when_rewrite_fails() {
+    let (git, dir) = repo();
+    commit_file(&git, dir.path(), "a.txt", "uno\n", "primero");
+    let first = ops::head_sha(&git, dir.path()).unwrap();
+    commit_file(&git, dir.path(), "a.txt", "dos\n", "segundo");
+    let saved = ops::head_sha(&git, dir.path()).unwrap();
+    run(&git, dir.path(), &["config", "commit.gpgsign", "true"]);
+    run(&git, dir.path(), &["config", "gpg.program", "stashmango-gpg-missing"]);
+    assert!(ops::amend_message(&git, dir.path(), &first, "primero reescrito").is_err());
+    assert_eq!(ops::head_sha(&git, dir.path()).unwrap(), saved);
+    assert_eq!(fs::read_to_string(dir.path().join("a.txt")).unwrap(), "dos\n");
+    assert!(ops::status(&git, dir.path()).unwrap().is_empty());
+    let log = gitrun::run_ok(&git, dir.path(), &["log", "--format=%s"], &[], None).unwrap();
+    let text = log.text();
+    let subjects: Vec<&str> = text.lines().collect();
+    assert!(subjects.contains(&"primero"), "{subjects:?}");
+    assert!(!subjects.contains(&"primero reescrito"), "{subjects:?}");
+}
