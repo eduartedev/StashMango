@@ -264,8 +264,9 @@ git_fetch_branch() {
 	[ -n "$2" ] || die "Missing branch name"
 	origin="$1"
 	branch="$2"
+	case "$origin" in -*) die "Invalid origin" ;; esac
 	if git_remote_branch_exists "$origin/$branch"; then
-		git_do fetch -q "$origin" "$branch" || die "Could not fetch $branch from $origin."
+		git_do fetch -q -- "$origin" "$branch" || die "Could not fetch $branch from $origin."
 	else
 		warn "Trying to fetch branch '$origin/$branch' but it does not exist."
 	fi
@@ -302,10 +303,29 @@ gitflow_load_settings() {
 	export GIT_CURRENT_REPO_DIR="$(git rev-parse --show-toplevel 2>/dev/null)"
 	DOT_GIT_DIR=$(git rev-parse --git-dir)
 	export DOT_GIT_DIR="$(cd ${DOT_GIT_DIR} >/dev/null 2>&1 && pwd)"
-	export HOOKS_DIR="$(git config --get gitflow.path.hooks || echo ${DOT_GIT_DIR}/hooks)" # the second option is used to support previous versions of git-flow
+	_default_hooks="$(cd "${DOT_GIT_DIR}/hooks" >/dev/null 2>&1 && pwd)"
+	_hooks_cfg="$(git config --get gitflow.path.hooks 2>/dev/null || true)"
+	if [ -n "$_hooks_cfg" ]; then
+		_hooks_resolved="$(cd "$_hooks_cfg" >/dev/null 2>&1 && pwd)"
+		if [ -n "$_hooks_resolved" ] && [ "$_hooks_resolved" = "$_default_hooks" ]; then
+			export HOOKS_DIR="$_hooks_resolved"
+		else
+			export HOOKS_DIR="$_default_hooks"
+		fi
+	else
+		export HOOKS_DIR="$_default_hooks"
+	fi
+	unset _default_hooks _hooks_cfg _hooks_resolved
 	export MASTER_BRANCH=$(git config --get gitflow.branch.master)
 	export DEVELOP_BRANCH=$(git config --get gitflow.branch.develop)
-	export ORIGIN=$(git config --get gitflow.origin || echo origin)
+	_origin_cfg="$(git config --get gitflow.origin 2>/dev/null || true)"
+	if [ -n "$_origin_cfg" ]; then
+		case "$_origin_cfg" in -*) die "Invalid gitflow.origin" ;; esac
+		export ORIGIN="$_origin_cfg"
+	else
+		export ORIGIN=origin
+	fi
+	unset _origin_cfg
 
 	GITFLOW_CONFIG="$DOT_GIT_DIR/gitflow_config"
 	if [ -f "$GITFLOW_CONFIG" ]; then # move all settings from old .git/gitflow_config to the local conf.
@@ -490,7 +510,7 @@ gitflow_override_flag_string() {
 	_variable=$(git config --get gitflow.$1 2>&1)
 	case $? in
 	0)
-		eval "FLAGS_${2}=\"${_variable}\""
+		printf -v "FLAGS_${2}" '%s' "${_variable}"
 		;;
 	esac
 	unset _variable

@@ -6,7 +6,10 @@ const MAX_DIFF_BYTES: u64 = 1_048_576;
 const API_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new().timeout(API_TIMEOUT).build()
+    ureq::AgentBuilder::new()
+        .timeout(API_TIMEOUT)
+        .redirects(0)
+        .build()
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -29,15 +32,33 @@ pub struct RemoteRepo {
     pub host: String,
 }
 
+#[doc(hidden)]
+pub fn probe_get(url: &str) -> Result<u16, String> {
+    match agent().get(url).call() {
+        Ok(resp) => Ok(resp.status()),
+        Err(ureq::Error::Status(code, _)) => Err(format!("HTTP {code}")),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 pub fn parse_remote(url: &str) -> Option<RemoteRepo> {
     let url = url.trim().trim_end_matches(".git");
     let (host, path) = if let Some(rest) = url.strip_prefix("git@") {
         let (host, path) = rest.split_once(':')?;
+        if host.contains(['?', '#', ' ', '@']) {
+            return None;
+        }
         (host.to_string(), path.to_string())
     } else if let Some(rest) = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))
     {
-        let (host, path) = rest.split_once('/')?;
-        let host = host.split('@').last().unwrap_or(host);
+        let (authority, path) = rest.split_once('/')?;
+        if authority.contains(['?', '#', ' ']) {
+            return None;
+        }
+        let host = authority.rsplit('@').next().unwrap_or(authority);
+        if host.is_empty() || host.contains(['?', '#', ' ', '@']) {
+            return None;
+        }
         (host.to_string(), path.to_string())
     } else {
         return None;

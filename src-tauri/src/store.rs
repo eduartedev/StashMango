@@ -463,3 +463,48 @@ pub fn save_preferences(prefs: &Preferences) -> Result<Preferences, String> {
     fs::write(dir.join("preferences.json"), json).map_err(|e| e.to_string())?;
     Ok(prefs.clone())
 }
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct RepoTrustStore {
+    #[serde(default)]
+    repos: std::collections::HashMap<String, bool>,
+}
+
+fn repo_trust_path() -> PathBuf {
+    data_dir().join("repo-trust.json")
+}
+
+fn load_repo_trust() -> Result<RepoTrustStore, String> {
+    let path = repo_trust_path();
+    if !path.exists() {
+        return Ok(RepoTrustStore::default());
+    }
+    let text = fs::read_to_string(path).map_err(|e| e.to_string())?;
+    Ok(serde_json::from_str(&text).unwrap_or_default())
+}
+
+fn save_repo_trust(store: &RepoTrustStore) -> Result<(), String> {
+    let dir = ensure()?;
+    let json = serde_json::to_string_pretty(store).map_err(|e| e.to_string())?;
+    fs::write(dir.join("repo-trust.json"), json).map_err(|e| e.to_string())
+}
+
+pub fn repo_config_trusted(key: &str) -> Option<bool> {
+    load_repo_trust().ok()?.repos.get(key).copied()
+}
+
+pub fn set_repo_config_trusted_key(key: &str, trusted: bool) -> Result<(), String> {
+    let mut store = load_repo_trust()?;
+    store.repos.insert(key.to_string(), trusted);
+    save_repo_trust(&store)
+}
+
+pub fn empty_git_template() -> Result<PathBuf, String> {
+    let dir = ensure()?.join("empty-git-template");
+    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let hooks = dir.join("hooks");
+    if !hooks.is_dir() {
+        fs::create_dir_all(&hooks).map_err(|e| e.to_string())?;
+    }
+    Ok(dir)
+}

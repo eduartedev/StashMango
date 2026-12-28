@@ -140,4 +140,15 @@ mod tests {
         assert!(!err.contains("evil"));
         assert_eq!(forge_host("github.com/oops").unwrap_err(), "El host no es válido.");
     }
+
+    #[test]
+    fn credential_get_refuses_http_without_a_password() {
+        let http = credential_get("protocol=http\nhost=github.com\nusername=git\n").unwrap();
+        assert!(http.is_empty());
+        assert!(!http.contains("password="));
+        let ssh = credential_get("protocol=ssh\nhost=github.com\n").unwrap();
+        assert!(ssh.is_empty());
+        let no_host = credential_get("protocol=https\nusername=git\n").unwrap();
+        assert!(no_host.is_empty());
+    }
 }
