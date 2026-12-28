@@ -40,17 +40,18 @@ impl GitOut {
     }
 }
 
-pub fn resolve() -> Git {
-    if let Some(bin) = on_path() {
-        return Git { bin, bundled: false };
-    }
-    if let Some(bin) = bundled_bin() {
-        return Git { bin, bundled: true };
-    }
-    Git {
-        bin: PathBuf::from(if cfg!(windows) { "git.exe" } else { "git" }),
-        bundled: false,
-    }
+pub fn resolve() -> Result<Git, String> {
+    let (bin, bundled) = if let Some(bin) = on_path() {
+        (bin, false)
+    } else if let Some(bin) = bundled_bin() {
+        (bin, true)
+    } else {
+        return Err("No se encontró git en el PATH ni una copia empaquetada.".into());
+    };
+    let bin = bin
+        .canonicalize()
+        .map_err(|e| format!("No se pudo resolver la ruta de git: {e}"))?;
+    Ok(Git { bin, bundled })
 }
 
 pub fn on_path() -> Option<PathBuf> {

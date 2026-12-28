@@ -2,6 +2,7 @@ pub mod gitflow_scripts;
 pub mod gitrun;
 pub mod graph;
 pub mod ops;
+pub mod repo_trust;
 pub mod patch;
 pub mod pathcfg;
 pub mod prs;
@@ -68,6 +69,13 @@ fn open_repo(app: AppHandle, state: State<AppState>, path: String) -> Result<ops
 }
 
 #[tauri::command(async)]
+fn set_repo_config_trust(state: State<AppState>, trusted: bool) -> Result<ops::RepoInfo, String> {
+    let root = repo_path(&state)?;
+    let info = ops::set_repo_config_trusted(&state.git.bin, &root, trusted)?;
+    Ok(info)
+}
+
+#[tauri::command(async)]
 fn recents() -> Result<Vec<store::Recent>, String> {
     store::recents()
 }
@@ -76,7 +84,9 @@ fn enter_repo(app: &AppHandle, state: &AppState, info: ops::RepoInfo) -> Result<
     let root = PathBuf::from(&info.path);
     store::remember(&root, &info.branch)?;
     *state.repo.lock().map_err(|e| e.to_string())? = Some(root.clone());
-    let _ = ops::maybe_enable_fsmonitor(&state.git.bin, &root);
+    if !info.needs_config_trust {
+        let _ = ops::maybe_enable_fsmonitor(&state.git.bin, &root);
+    }
     let git_dir = ops::git_dir(&state.git.bin, &root).unwrap_or_else(|_| root.join(".git"));
     let mut slot = state.watch.lock().map_err(|e| e.to_string())?;
     *slot = None;
@@ -330,14 +340,16 @@ fn worktrees(state: State<AppState>) -> Result<Vec<ops::Worktree>, String> {
 #[tauri::command(async)]
 fn add_worktree(state: State<AppState>, path: String, branch: String) -> Result<Vec<ops::Worktree>, String> {
     let root = repo_path(&state)?;
-    ops::add_worktree(&state.git.bin, &root, PathBuf::from(path).as_path(), &branch)?;
+    let path = ops::normalize_worktree_path(PathBuf::from(path).as_path(), false)?;
+    ops::add_worktree(&state.git.bin, &root, &path, &branch)?;
     ops::worktrees(&state.git.bin, &root)
 }
 
 #[tauri::command(async)]
 fn remove_worktree(state: State<AppState>, path: String, confirm: bool) -> Result<Vec<ops::Worktree>, String> {
     let root = repo_path(&state)?;
-    ops::remove_worktree(&state.git.bin, &root, PathBuf::from(path).as_path(), confirm)?;
+    let path = ops::normalize_worktree_path(PathBuf::from(path).as_path(), true)?;
+    ops::remove_worktree(&state.git.bin, &root, &path, confirm)?;
     ops::worktrees(&state.git.bin, &root)
 }
 
@@ -720,7 +732,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(AppState {
-            git: gitrun::resolve(),
+            git: gitrun::resolve().expect("Git no está instalado o la ruta no es absoluta."),
             repo: Mutex::new(None),
             undo: Mutex::new(HashMap::new()),
             watch: Mutex::new(None),
@@ -800,7 +812,8 @@ pub fn run() {
             commit_files,
             commit_message,
             amend_message,
-            set_external_git
+            set_external_git,
+            set_repo_config_trust
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

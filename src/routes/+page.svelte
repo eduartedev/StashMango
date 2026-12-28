@@ -252,6 +252,10 @@
     activePath = info.path;
   }
 
+  function askTrust(text, onAccept, onDecline) {
+    modal = { text, kind: "trust", action: onAccept, decline: onDecline };
+  }
+
   async function enterRepo(opened) {
     if (activePath) {
       drafts = { ...drafts, [activePath]: message };
@@ -262,6 +266,23 @@
     screen = "repo";
     homeForm = "";
     touchTab();
+    if (opened.needs_config_trust) {
+      const lines = (opened.risky_config || []).join("\n");
+      askTrust(
+        `Este repositorio tiene configuración local que puede ejecutar programas:\n\n${lines}\n\n¿Confiar y permitir que Git la use en este equipo?`,
+        async () => {
+          await fail(async () => {
+            info = await call("set_repo_config_trust", { trusted: true });
+            await loadRepo();
+          });
+        },
+        async () => {
+          await fail(async () => {
+            await call("set_repo_config_trust", { trusted: false });
+          });
+        },
+      );
+    }
     if (!same) {
       closedFolders = {};
       branchQuery = "";
@@ -2378,8 +2399,13 @@
           <input class="modal-input" bind:value={modal.value} />
         {/if}
         <div class="actions">
-          <button onclick={() => (modal = null)}>Cancelar</button>
-          <button class="primary" onclick={() => { const m = modal; modal = null; fail(() => m.action(m.kind ? m.value : undefined)); }}>Confirmar</button>
+          {#if modal.kind === "trust"}
+            <button onclick={() => { const d = modal.decline; modal = null; if (d) fail(() => d()); }}>No confiar</button>
+            <button class="primary" onclick={() => { const m = modal; modal = null; fail(() => m.action()); }}>Confiar</button>
+          {:else}
+            <button onclick={() => (modal = null)}>Cancelar</button>
+            <button class="primary" onclick={() => { const m = modal; modal = null; fail(() => m.action(m.kind ? m.value : undefined)); }}>Confirmar</button>
+          {/if}
         </div>
       </div>
     </div>
