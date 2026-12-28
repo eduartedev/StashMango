@@ -1,4 +1,16 @@
 use serde::{Deserialize, Serialize};
+use std::io::Read;
+use std::time::Duration;
+
+const MAX_DIFF_BYTES: u64 = 1_048_576;
+const API_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout(API_TIMEOUT)
+        .redirects(0)
+        .build()
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PullRequest {
@@ -15,21 +27,38 @@ pub struct PullRequest {
 #[derive(Clone, Debug)]
 pub struct RemoteRepo {
     pub forge: String,
-    pub api: String,
     pub owner: String,
     pub name: String,
     pub host: String,
+}
+
+#[doc(hidden)]
+pub fn probe_get(url: &str) -> Result<u16, String> {
+    match agent().get(url).call() {
+        Ok(resp) => Ok(resp.status()),
+        Err(ureq::Error::Status(code, _)) => Err(format!("HTTP {code}")),
+        Err(e) => Err(e.to_string()),
+    }
 }
 
 pub fn parse_remote(url: &str) -> Option<RemoteRepo> {
     let url = url.trim().trim_end_matches(".git");
     let (host, path) = if let Some(rest) = url.strip_prefix("git@") {
         let (host, path) = rest.split_once(':')?;
+        if host.contains(['?', '#', ' ', '@']) {
+            return None;
+        }
         (host.to_string(), path.to_string())
     } else if let Some(rest) = url.strip_prefix("https://").or_else(|| url.strip_prefix("http://"))
     {
-        let (host, path) = rest.split_once('/')?;
-        let host = host.split('@').last().unwrap_or(host);
+        let (authority, path) = rest.split_once('/')?;
+        if authority.contains(['?', '#', ' ']) {
+            return None;
+        }
+        let host = authority.rsplit('@').next().unwrap_or(authority);
+        if host.is_empty() || host.contains(['?', '#', ' ', '@']) {
+            return None;
+        }
         (host.to_string(), path.to_string())
     } else {
         return None;
@@ -37,9 +66,7 @@ pub fn parse_remote(url: &str) -> Option<RemoteRepo> {
     let mut parts = path.split('/').filter(|p| !p.is_empty());
     let owner = parts.next()?.to_string();
     let name = parts.next()?.to_string();
-    if parts.next().is_some() && host != "gitlab.com" {
-        // GitLab permite grupos anidados: el owner es todo menos el último.
-    }
+    // GitLab permite grupos anidados: el owner es todo menos el último.
     let (owner, name) = if host == "gitlab.com" {
         let all: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
         if all.len() < 2 {
@@ -62,7 +89,6 @@ pub fn parse_remote(url: &str) -> Option<RemoteRepo> {
     };
     Some(RemoteRepo {
         forge: forge.into(),
-        api: String::new(),
         owner,
         name,
         host,
@@ -117,7 +143,7 @@ pub fn pr_diff(remote: &str, token: &str, number: u64) -> Result<String, String>
         ),
         "gitlab" => {
             let project = urlencoding(&format!("{}/{}", repo.owner, repo.name));
-            format!("https://gitlab.com/api/v4/projects/{project}/merge_requests/{number}/changes")
+            format!("https://gitlab.com/api/v4/projects/{project}/merge_requests/{number}/changes?unidiff=true")
         }
         "bitbucket" => format!(
             "https://api.bitbucket.org/2.0/repositories/{}/{}/pullrequests/{number}/diff",
@@ -125,7 +151,7 @@ pub fn pr_diff(remote: &str, token: &str, number: u64) -> Result<String, String>
         ),
         _ => return Err("Forja no reconocida.".into()),
     };
-    let mut req = ureq::get(&url).set("User-Agent", "StashMango");
+    let mut req = agent().get(&url).set("User-Agent", "StashMango");
     req = match repo.forge.as_str() {
         "github" => req
             .set("Authorization", &format!("Bearer {token}"))
@@ -133,9 +159,28 @@ pub fn pr_diff(remote: &str, token: &str, number: u64) -> Result<String, String>
         "gitlab" => req.set("PRIVATE-TOKEN", token),
         _ => req.set("Authorization", &format!("Bearer {token}")),
     };
-    let text = req.call().map_err(|e| e.to_string())?.into_string().map_err(|e| e.to_string())?;
-    if text.len() > 1_048_576 {
+    let resp = req.call().map_err(|e| e.to_string())?;
+    let mut buf = Vec::new();
+    resp.into_reader()
+        .take(MAX_DIFF_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|e| e.to_string())?;
+    if buf.len() as u64 > MAX_DIFF_BYTES {
         return Err("El diff del pull request pasa de 1 MB.".into());
+    }
+    let text = String::from_utf8_lossy(&buf).into_owned();
+    if repo.forge == "gitlab" {
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&text) {
+            if let Some(changes) = json["changes"].as_array() {
+                let diffs: Vec<&str> = changes
+                    .iter()
+                    .filter_map(|change| change["diff"].as_str())
+                    .collect();
+                if !diffs.is_empty() {
+                    return Ok(diffs.join("\n"));
+                }
+            }
+        }
     }
     Ok(text)
 }
@@ -288,7 +333,7 @@ fn bitbucket_merge(repo: &RemoteRepo, token: &str, number: u64) -> Result<(), St
 }
 
 fn get_json(url: &str, headers: &[(&str, &str)]) -> Result<serde_json::Value, String> {
-    let mut req = ureq::get(url).set("User-Agent", "StashMango");
+    let mut req = agent().get(url).set("User-Agent", "StashMango");
     for (key, value) in headers {
         req = req.set(key, value);
     }
@@ -299,7 +344,7 @@ fn get_json(url: &str, headers: &[(&str, &str)]) -> Result<serde_json::Value, St
 }
 
 fn post_json(url: &str, headers: &[(&str, &str)], body: serde_json::Value) -> Result<serde_json::Value, String> {
-    let mut req = ureq::post(url).set("User-Agent", "StashMango");
+    let mut req = agent().post(url).set("User-Agent", "StashMango");
     for (key, value) in headers {
         req = req.set(key, value);
     }
@@ -310,7 +355,7 @@ fn post_json(url: &str, headers: &[(&str, &str)], body: serde_json::Value) -> Re
 }
 
 fn put_json(url: &str, headers: &[(&str, &str)], body: serde_json::Value) -> Result<serde_json::Value, String> {
-    let mut req = ureq::put(url).set("User-Agent", "StashMango");
+    let mut req = agent().put(url).set("User-Agent", "StashMango");
     for (key, value) in headers {
         req = req.set(key, value);
     }
@@ -321,5 +366,14 @@ fn put_json(url: &str, headers: &[(&str, &str)], body: serde_json::Value) -> Res
 }
 
 fn urlencoding(value: &str) -> String {
-    value.replace('/', "%2F")
+    let mut out = String::with_capacity(value.len());
+    for b in value.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
+                out.push(b as char)
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
 }

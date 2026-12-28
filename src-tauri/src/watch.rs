@@ -21,33 +21,20 @@ fn under(parent: &Path, child: &Path) -> bool {
     child.starts_with(parent)
 }
 
-pub fn classify(root: &Path, git_dir: &Path, path: &Path) -> Change {
-    let root = canon(root);
-    let git_dir = canon(git_dir);
-    let path = canon(path);
-    if under(&git_dir, &path) {
-        let rel = match path.strip_prefix(&git_dir) {
-            Ok(rel) => rel,
-            Err(_) => return Change::Ignore,
-        };
-        let mut comps = rel.components();
-        return match comps.next() {
-            Some(Component::Normal(name)) => match name.to_string_lossy().as_ref() {
-                "HEAD" | "packed-refs" | "MERGE_HEAD" | "REBASE_HEAD" | "CHERRY_PICK_HEAD" | "refs" => {
-                    Change::Git
-                }
-                _ => Change::Ignore,
-            },
+fn git_change(rel: &Path) -> Change {
+    let mut comps = rel.components();
+    match comps.next() {
+        Some(Component::Normal(name)) => match name.to_string_lossy().as_ref() {
+            "HEAD" | "packed-refs" | "MERGE_HEAD" | "REBASE_HEAD" | "CHERRY_PICK_HEAD" | "refs" => {
+                Change::Git
+            }
             _ => Change::Ignore,
-        };
+        },
+        _ => Change::Ignore,
     }
-    if !under(&root, &path) {
-        return Change::Ignore;
-    }
-    let rel = match path.strip_prefix(&root) {
-        Ok(rel) => rel,
-        Err(_) => return Change::Ignore,
-    };
+}
+
+fn worktree_change(rel: &Path) -> Change {
     let text = rel.to_string_lossy();
     if text.split(['/', '\\']).any(|part| part == "node_modules" || part == "target") {
         return Change::Ignore;
@@ -58,11 +45,42 @@ pub fn classify(root: &Path, git_dir: &Path, path: &Path) -> Change {
     Change::Worktree
 }
 
+pub fn classify(root: &Path, git_dir: &Path, path: &Path) -> Change {
+    let root = canon(root);
+    let git_dir = canon(git_dir);
+    let path = canon(path);
+    if under(&git_dir, &path) {
+        return match path.strip_prefix(&git_dir) {
+            Ok(rel) => git_change(rel),
+            Err(_) => Change::Ignore,
+        };
+    }
+    if !under(&root, &path) {
+        return Change::Ignore;
+    }
+    match path.strip_prefix(&root) {
+        Ok(rel) => worktree_change(rel),
+        Err(_) => Change::Ignore,
+    }
+}
+
+fn classify_raw(root: &Path, git_dir: &Path, path: &Path) -> Change {
+    // Event paths come from the watcher, which already watches the
+    // canonical roots, so the common case needs no canonicalize() calls.
+    if let Ok(rel) = path.strip_prefix(git_dir) {
+        return git_change(rel);
+    }
+    if let Ok(rel) = path.strip_prefix(root) {
+        return worktree_change(rel);
+    }
+    classify(root, git_dir, path)
+}
+
 pub fn summarize(root: &Path, git_dir: &Path, paths: &[PathBuf]) -> Option<&'static str> {
     let mut git = false;
     let mut work = false;
     for path in paths {
-        match classify(root, git_dir, path) {
+        match classify_raw(root, git_dir, path) {
             Change::Ignore => {}
             Change::Git => git = true,
             Change::Worktree => work = true,

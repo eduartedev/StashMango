@@ -11,7 +11,7 @@ fn main() {
     }
     // ssh ejecuta $SSH_ASKPASS con el prompt como argumento, no con "askpass".
     // La variable solo existe en el entorno del comando git que la necesita.
-    if first.as_deref() == Some("askpass") || std::env::var_os("STASHMANGO_SSH_PASS").is_some() {
+    if first.as_deref() == Some("askpass") || std::env::var_os("STASHMANGO_SSH_PASS_FILE").is_some() {
         stashmango_lib::askpass();
         return;
     }

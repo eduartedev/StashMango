@@ -2,6 +2,8 @@ use crate::gitflow_scripts;
 use crate::gitrun::{self, GitOut};
 use crate::graph::{self, CommitNode};
 use crate::patch::{self, FileDiff};
+use crate::repo_trust;
+use crate::store;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -11,6 +13,65 @@ const AUTO_STASH: &str = "stashmango-auto";
 const PAGE: usize = 300;
 const MAX_BYTES: usize = 1_048_576;
 const MAX_LINES: usize = 20_000;
+
+fn git_join_args(pins: &[String], args: &[&str]) -> Vec<String> {
+    let mut out = pins.to_vec();
+    out.extend(args.iter().map(|s| (*s).to_string()));
+    out
+}
+
+fn git_run(
+    git: &Path,
+    root: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    stdin: Option<&[u8]>,
+) -> Result<GitOut, String> {
+    let pins = repo_trust::pin_args(git, root)?;
+    let owned = git_join_args(&pins, args);
+    let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+    gitrun::run(git, root, &refs, env, stdin)
+}
+
+fn git_run_ok(
+    git: &Path,
+    root: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    stdin: Option<&[u8]>,
+) -> Result<GitOut, String> {
+    let out = git_run(git, root, args, env, stdin)?;
+    if out.ok() {
+        Ok(out)
+    } else {
+        Err(out.err_text())
+    }
+}
+
+fn git_run_slow(
+    git: &Path,
+    root: &Path,
+    args: &[&str],
+    env: &[(&str, &str)],
+    stdin: Option<&[u8]>,
+) -> Result<GitOut, String> {
+    let pins = repo_trust::pin_args(git, root)?;
+    let owned = git_join_args(&pins, args);
+    let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
+    gitrun::run_slow(git, root, &refs, env, stdin)
+}
+
+pub fn inside_work_tree(git: &Path, dir: &Path) -> bool {
+    gitrun::run(
+        git,
+        dir,
+        &["rev-parse", "--is-inside-work-tree"],
+        &[],
+        None,
+    )
+    .map(|out| out.ok() && out.text().trim() == "true")
+    .unwrap_or(false)
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct FileState {
@@ -26,6 +87,10 @@ pub struct RepoInfo {
     pub path: String,
     pub branch: String,
     pub files: Vec<FileState>,
+    #[serde(default)]
+    pub needs_config_trust: bool,
+    #[serde(default)]
+    pub risky_config: Vec<String>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -102,7 +167,7 @@ pub fn open_repo(git: &Path, path: &Path) -> Result<RepoInfo, String> {
     let root = path
         .canonicalize()
         .map_err(|_| "Esa carpeta no existe.".to_string())?;
-    let inside = gitrun::run(
+    let inside = git_run(
         git,
         &root,
         &["rev-parse", "--is-inside-work-tree"],
@@ -112,9 +177,26 @@ pub fn open_repo(git: &Path, path: &Path) -> Result<RepoInfo, String> {
     if !inside.ok() || inside.text().trim() != "true" {
         return Err("Esa carpeta no es un repositorio git.".into());
     }
-    let top = gitrun::run_ok(git, &root, &["rev-parse", "--show-toplevel"], &[], None)?;
+    let top = git_run_ok(git, &root, &["rev-parse", "--show-toplevel"], &[], None)?;
     let top = PathBuf::from(top.text().trim());
-    info(git, &top)
+    let top_c = top
+        .canonicalize()
+        .map_err(|_| "No se pudo leer la raíz del repositorio.".to_string())?;
+    if root != top_c && !root.starts_with(&top_c) {
+        return Err("Esa carpeta no está dentro del repositorio abierto.".into());
+    }
+    let risky = repo_trust::scan_risky_config(git, &top_c)?;
+    repo_trust::ensure_trust_default(&top_c, &risky)?;
+    let needs = repo_trust::needs_config_trust_prompt(&top_c, &risky)?;
+    let mut opened = info(git, &top_c)?;
+    opened.needs_config_trust = needs;
+    opened.risky_config = risky;
+    Ok(opened)
+}
+
+pub fn set_repo_config_trusted(git: &Path, root: &Path, trusted: bool) -> Result<RepoInfo, String> {
+    repo_trust::set_trusted(root, trusted)?;
+    open_repo(git, root)
 }
 
 fn remote_clone_ok(url: &str) -> bool {
@@ -224,11 +306,22 @@ pub fn init_repo(git: &Path, path: &str) -> Result<RepoInfo, String> {
     if root.join(".git").exists() {
         return Err("Esa carpeta ya es un repositorio.".into());
     }
+    if inside_work_tree(git, &root) {
+        return Err("No se puede inicializar dentro de otro work tree.".into());
+    }
     if !root.exists() {
         std::fs::create_dir(&root).map_err(|_| "No se pudo crear la carpeta.".to_string())?;
     }
-    gitrun::run_ok(git, &root, &["init", "-b", "main"], &[], None)?;
-    info(git, &root)
+    let template = store::empty_git_template()?;
+    let template_s = template.to_string_lossy();
+    git_run_ok(
+        git,
+        &root,
+        &["init", "-b", "main", "--template", &template_s],
+        &[],
+        None,
+    )?;
+    open_repo(git, &root)
 }
 
 pub fn clone_repo(git: &Path, url: &str, dest: &str) -> Result<RepoInfo, String> {
@@ -247,12 +340,23 @@ pub fn clone_repo(git: &Path, url: &str, dest: &str) -> Result<RepoInfo, String>
         .file_name()
         .and_then(|item| item.to_str())
         .ok_or_else(|| "La carpeta no es válida.".to_string())?;
-    gitrun::run_ok_slow(git, parent, &["clone", "--", &source, name], &[], None)?;
+    if inside_work_tree(git, &root) || inside_work_tree(git, parent) {
+        return Err("No se puede clonar dentro de otro work tree.".into());
+    }
+    let template = store::empty_git_template()?;
+    let template_s = template.to_string_lossy();
+    gitrun::run_ok_slow(
+        git,
+        parent,
+        &["clone", "--template", &template_s, "--", &source, name],
+        &[],
+        None,
+    )?;
     open_repo(git, &root)
 }
 
 pub fn info(git: &Path, root: &Path) -> Result<RepoInfo, String> {
-    let branch = gitrun::run(git, root, &["branch", "--show-current"], &[], None)?;
+    let branch = git_run(git, root, &["branch", "--show-current"], &[], None)?;
     let branch = if branch.ok() {
         branch.text().trim().to_string()
     } else {
@@ -262,11 +366,13 @@ pub fn info(git: &Path, root: &Path) -> Result<RepoInfo, String> {
         path: root.to_string_lossy().to_string(),
         branch,
         files: status(git, root)?,
+        needs_config_trust: false,
+        risky_config: Vec::new(),
     })
 }
 
 pub fn status(git: &Path, root: &Path) -> Result<Vec<FileState>, String> {
-    let out = gitrun::run_ok(git, root, &["status", "--porcelain=v2", "-z"], &[], None)?;
+    let out = git_run_ok(git, root, &["status", "--porcelain=v2", "-z"], &[], None)?;
     Ok(parse_status(&out.stdout))
 }
 
@@ -345,11 +451,12 @@ fn push_xy(files: &mut Vec<FileState>, path: String, xy: &str) {
 
 pub fn log_text(git: &Path, root: &Path, limit: usize) -> Result<String, String> {
     let take = limit.clamp(1, 1000).to_string();
-    let out = gitrun::run_ok(
-        git,
-        root,
-        &[
-            "log",
+    let pin_sig = repo_trust::pins_active(git, root)?.then_some("--no-show-signature");
+    let mut args = vec!["log"];
+    if let Some(flag) = pin_sig {
+        args.push(flag);
+    }
+    args.extend_from_slice(&[
             "--exclude=refs/stash",
             "--all",
             "--date=iso-strict",
@@ -357,10 +464,8 @@ pub fn log_text(git: &Path, root: &Path, limit: usize) -> Result<String, String>
             "-n",
             &take,
             "--pretty=format:%h %ad %an <%ae> %d%n%s%n%b%x1e",
-        ],
-        &[],
-        None,
-    )?;
+    ]);
+    let out = git_run_ok(git, root, &args, &[], None)?;
     Ok(out.text().replace('\u{1e}', "\n\n"))
 }
 
@@ -372,11 +477,12 @@ pub fn log_page(
 ) -> Result<LogPage, String> {
     let skip_s = skip.to_string();
     let take = (PAGE + 1).to_string();
-    let out = gitrun::run_ok(
-        git,
-        root,
-        &[
-            "log",
+    let pin_sig = repo_trust::pins_active(git, root)?.then_some("--no-show-signature");
+    let mut args = vec!["log"];
+    if let Some(flag) = pin_sig {
+        args.push(flag);
+    }
+    args.extend_from_slice(&[
             "--date-order",
             "--exclude=refs/stash",
             "--all",
@@ -385,10 +491,8 @@ pub fn log_page(
             "--skip",
             &skip_s,
             "--format=%H%x1f%P%x1f%D%x1f%an%x1f%ae%x1f%at%x1f%s%x1e",
-        ],
-        &[],
-        None,
-    )?;
+    ]);
+    let out = git_run_ok(git, root, &args, &[], None)?;
     let text = out.text();
     let mut commits = Vec::new();
     for record in text.split('\u{1e}') {
@@ -429,18 +533,31 @@ pub fn log_page(
     })
 }
 
+fn diff_trust_flags(git: &Path, root: &Path) -> Result<Vec<&'static str>, String> {
+    let mut flags = vec!["--no-ext-diff"];
+    if repo_trust::pins_active(git, root)? {
+        flags.push("--no-textconv");
+    }
+    Ok(flags)
+}
+
 pub fn diff_file(git: &Path, root: &Path, path: &str, cached: bool) -> Result<DiffResult, String> {
     let rel = relative_in_repo(path)?;
     let size = worktree_size(root, &rel);
     if size > MAX_BYTES as u64 {
         return Ok(too_big(rel, size));
     }
-    let mut args = vec!["diff", "-U0", "--no-ext-diff", "--"];
+    let trust = diff_trust_flags(git, root)?;
+    let mut args = vec!["diff", "-U0"];
+    args.extend(trust.iter().copied());
+    args.push("--");
     if cached {
-        args = vec!["diff", "--cached", "-U0", "--no-ext-diff", "--"];
+        args = vec!["diff", "--cached", "-U0"];
+        args.extend(trust.iter().copied());
+        args.push("--");
     }
     args.push(&rel);
-    let out = gitrun::run_ok(git, root, &args, &[], None)?;
+    let out = git_run_ok(git, root, &args, &[], None)?;
     let text = out.text();
     if text.len() > MAX_BYTES || text.lines().count() > MAX_LINES {
         return Ok(too_big(rel, size));
@@ -500,13 +617,14 @@ pub fn preview_file(git: &Path, root: &Path, path: &str, cached: bool, sha: &str
 }
 
 fn preview_commit_diff(git: &Path, root: &Path, sha: &str, rel: &str) -> Result<DiffResult, String> {
-    let out = gitrun::run_ok(
-        git,
-        root,
-        &["show", "--format=", "-U0", "--no-ext-diff", sha, "--", rel],
-        &[],
-        None,
-    )?;
+    let trust = diff_trust_flags(git, root)?;
+    let mut args = vec!["show", "--format=", "-U0"];
+    args.extend(trust.iter().copied());
+    if repo_trust::pins_active(git, root)? {
+        args.push("--no-show-signature");
+    }
+    args.extend([sha, "--", rel]);
+    let out = git_run_ok(git, root, &args, &[], None)?;
     let text = out.text();
     if text.len() > MAX_BYTES || text.lines().count() > MAX_LINES {
         return Ok(too_big(rel.to_string(), text.len() as u64));
@@ -531,7 +649,7 @@ fn preview_worktree_image(root: &Path, rel: &str, cached: bool) -> Result<DiffRe
 
 fn preview_blob_image(git: &Path, root: &Path, sha: &str, rel: &str) -> Result<DiffResult, String> {
     let spec = format!("{sha}:{rel}");
-    let out = gitrun::run_ok(git, root, &["show", &spec], &[], None)?;
+    let out = git_run_ok(git, root, &["show", &spec], &[], None)?;
     image_preview(rel, out.stdout, sha, false)
 }
 
@@ -622,9 +740,9 @@ fn too_big(path: String, size: u64) -> DiffResult {
 pub fn stage_file(git: &Path, root: &Path, path: &str, stage: bool) -> Result<(), String> {
     let rel = relative_in_repo(path)?;
     if stage {
-        gitrun::run_ok(git, root, &["add", "--", &rel], &[], None)?;
+        git_run_ok(git, root, &["add", "--", &rel], &[], None)?;
     } else {
-        gitrun::run_ok(git, root, &["restore", "--staged", "--", &rel], &[], None)?;
+        git_run_ok(git, root, &["restore", "--staged", "--", &rel], &[], None)?;
     }
     Ok(())
 }
@@ -638,11 +756,16 @@ pub fn apply_selection(
     lines: &[(usize, usize)],
 ) -> Result<(), String> {
     let rel = relative_in_repo(path)?;
-    let mut args = vec!["diff", "-U0", "--no-ext-diff", "--", rel.as_str()];
+    let trust = diff_trust_flags(git, root)?;
+    let mut args = vec!["diff", "-U0"];
+    args.extend(trust.iter().copied());
+    args.extend(["--", rel.as_str()]);
     if cached {
-        args = vec!["diff", "--cached", "-U0", "--no-ext-diff", "--", rel.as_str()];
+        args = vec!["diff", "--cached", "-U0"];
+        args.extend(trust.iter().copied());
+        args.extend(["--", rel.as_str()]);
     }
-    let out = gitrun::run_ok(git, root, &args, &[], None)?;
+    let out = git_run_ok(git, root, &args, &[], None)?;
     let parsed = patch::parse(&out.text());
     if parsed.binary {
         return Err("Ese archivo es binario. Se puede añadir entero, no por líneas.".into());
@@ -684,7 +807,7 @@ fn apply_patch(git: &Path, root: &Path, patch_text: &str, reverse: bool) -> Resu
         args.push("-R");
     }
     args.push("-");
-    gitrun::run_ok(git, root, &args, &[], Some(patch_text.as_bytes()))?;
+    git_run_ok(git, root, &args, &[], Some(patch_text.as_bytes()))?;
     Ok(())
 }
 
@@ -715,7 +838,7 @@ pub fn commit(
         args.push("--no-verify");
     }
     args.extend(["-F", "-"]);
-    gitrun::run_ok(git, root, &args, &env, Some(message.as_bytes()))?;
+    git_run_ok(git, root, &args, &env, Some(message.as_bytes()))?;
     Ok(())
 }
 
@@ -750,7 +873,7 @@ pub struct RepoLive {
 }
 
 pub fn git_dir(git: &Path, root: &Path) -> Result<PathBuf, String> {
-    let out = gitrun::run_ok(git, root, &["rev-parse", "--git-dir"], &[], None)?;
+    let out = git_run_ok(git, root, &["rev-parse", "--git-dir"], &[], None)?;
     let path = PathBuf::from(out.text().trim());
     let full = if path.is_absolute() { path } else { root.join(path) };
     full.canonicalize().map_err(|_| "No se encontró .git.".to_string())
@@ -760,7 +883,7 @@ fn set_local(git: &Path, root: &Path, key: &str, value: &str) -> Result<(), Stri
     if value.contains(['\n', '\r', '\0']) {
         return Err("Ese valor no es válido.".into());
     }
-    gitrun::run_ok(git, root, &["config", "--local", key, value], &[], None)?;
+    git_run_ok(git, root, &["config", "--local", key, value], &[], None)?;
     Ok(())
 }
 
@@ -783,7 +906,7 @@ pub fn should_use_fsmonitor(watchman: bool, files: usize) -> bool {
 }
 
 fn tracked_count(git: &Path, root: &Path) -> Result<usize, String> {
-    let out = gitrun::run_ok(git, root, &["ls-files", "-z"], &[], None)?;
+    let out = git_run_ok(git, root, &["ls-files", "-z"], &[], None)?;
     Ok(out.stdout.split(|b| *b == 0).filter(|item| !item.is_empty()).count())
 }
 
@@ -805,7 +928,7 @@ fn plain_path(path: &Path) -> String {
 }
 
 fn hooks_dir_path(git: &Path, root: &Path) -> Result<PathBuf, String> {
-    let out = gitrun::run_ok(git, root, &["rev-parse", "--git-path", "hooks"], &[], None)?;
+    let out = git_run_ok(git, root, &["rev-parse", "--git-path", "hooks"], &[], None)?;
     let path = PathBuf::from(out.text().trim());
     if path.is_absolute() {
         Ok(path)
@@ -883,7 +1006,7 @@ pub fn set_hooks_dir(git: &Path, root: &Path, raw: &str) -> Result<RepoLive, Str
 }
 
 pub fn local_config(git: &Path, root: &Path, key: &str) -> Result<String, String> {
-    let out = gitrun::run(git, root, &["config", "--local", "--get", key], &[], None)?;
+    let out = git_run(git, root, &["config", "--local", "--get", key], &[], None)?;
     if out.ok() {
         Ok(out.text().trim().to_string())
     } else {
@@ -894,7 +1017,7 @@ pub fn local_config(git: &Path, root: &Path, key: &str) -> Result<String, String
 const CONFIG_KEYS_PATTERN: &str = r"^(stashmango\.|core\.(fsmonitor|hookspath))";
 
 fn local_config_map(git: &Path, root: &Path) -> Result<HashMap<String, String>, String> {
-    let out = gitrun::run(
+    let out = git_run(
         git,
         root,
         &["config", "--local", "--get-regexp", CONFIG_KEYS_PATTERN],
@@ -1041,9 +1164,9 @@ pub fn set_gitflow(git: &Path, root: &Path, flow: GitFlow) -> Result<GitFlow, St
         clean.set_field(id, gitflow_patterns(flow.field(id), fallback, true)?);
     }
     let flag = if clean.enabled { "true" } else { "false" };
-    gitrun::run_ok(git, root, &["config", "--local", "stashmango.gitflow", flag], &[], None)?;
+    git_run_ok(git, root, &["config", "--local", "stashmango.gitflow", flag], &[], None)?;
     for (id, _) in GITFLOW_KEYS {
-        gitrun::run_ok(
+        git_run_ok(
             git,
             root,
             &["config", "--local", &gitflow_config_key(id), clean.field(id)],
@@ -1076,7 +1199,7 @@ fn flow_missing(out: &GitOut) -> bool {
 }
 
 fn run_flow(git: &Path, root: &Path, args: &[&str]) -> Result<GitOut, String> {
-    let out = gitrun::run(git, root, args, &[], None)?;
+    let out = git_run(git, root, args, &[], None)?;
     if out.ok() || !flow_missing(&out) || args.first() != Some(&"flow") {
         return Ok(out);
     }
@@ -1084,7 +1207,7 @@ fn run_flow(git: &Path, root: &Path, args: &[&str]) -> Result<GitOut, String> {
         return Ok(out);
     };
     let env = [("PATH", path.as_str())];
-    gitrun::run(git, root, args, &env, None)
+    git_run(git, root, args, &env, None)
 }
 
 fn run_flow_ok(git: &Path, root: &Path, args: &[&str]) -> Result<GitOut, String> {
@@ -1140,9 +1263,35 @@ pub fn link_gitflow_bin() -> Result<(), String> {
 }
 
 pub fn gitflow_cli(git: &Path, root: &Path) -> bool {
+    if repo_trust::pins_active(git, root).unwrap_or(false)
+        && repo_trust::local_has_key(git, root, "alias.flow")
+    {
+        return false;
+    }
     run_flow(git, root, &["flow", "version"])
         .map(|out| out.ok())
         .unwrap_or(false)
+}
+
+fn require_gitflow_trust(git: &Path, root: &Path) -> Result<(), String> {
+    if !repo_trust::pins_active(git, root)? {
+        return Ok(());
+    }
+    if repo_trust::local_has_key(git, root, "gitflow.origin")
+        || repo_trust::local_has_key(git, root, "gitflow.path.hooks")
+    {
+        return Err("La configuración git-flow local requiere que confíes en este repositorio.".into());
+    }
+    Ok(())
+}
+
+fn check_gitflow_short(short: &str) -> Result<(), String> {
+    if short.starts_with('-')
+        || short.contains(['\'', '"', ';', '|', '&', '$', '`', '\n', '\r', '\0'])
+    {
+        return Err("El nombre no es válido.".into());
+    }
+    Ok(())
 }
 
 fn gitflow_first_token(raw: &str) -> String {
@@ -1232,6 +1381,7 @@ pub fn gitflow_start(git: &Path, root: &Path, kind: &str, name: &str) -> Result<
     if !matches!(kind, "feature" | "release" | "hotfix") {
         return Err("Ese tipo de rama gitflow no existe.".into());
     }
+    require_gitflow_trust(git, root)?;
     check_branch(git, root, name)?;
     let flow = gitflow(git, root)?;
     let short = gitflow_short_name(&flow, kind, name)?;
@@ -1252,8 +1402,11 @@ pub fn gitflow_finish(
     if message.contains(['\n', '\r', '\0']) {
         return Err("El mensaje no es válido.".into());
     }
+    require_gitflow_trust(git, root)?;
+    check_branch(git, root, name)?;
     let flow = gitflow(git, root)?;
     let short = gitflow_short_name(&flow, kind, name)?;
+    check_gitflow_short(&short)?;
     let tag_message = if message.trim().is_empty() {
         short.clone()
     } else {
@@ -1276,7 +1429,7 @@ pub struct BranchRef {
 }
 
 pub fn branches(git: &Path, root: &Path) -> Result<Vec<BranchRef>, String> {
-    let out = gitrun::run_ok(
+    let out = git_run_ok(
         git,
         root,
         &["for-each-ref", "--format=%(objectname) %(refname)", "refs/heads", "refs/remotes"],
@@ -1309,29 +1462,31 @@ pub fn branches(git: &Path, root: &Path) -> Result<Vec<BranchRef>, String> {
 
 pub fn create_branch(git: &Path, root: &Path, name: &str) -> Result<(), String> {
     check_branch(git, root, name)?;
-    gitrun::run_ok(git, root, &["switch", "-c", name], &[], None)?;
+    git_run_ok(git, root, &["switch", "-c", name], &[], None)?;
     Ok(())
 }
 
 pub fn create_branch_at(git: &Path, root: &Path, name: &str, sha: &str) -> Result<(), String> {
     check_branch(git, root, name)?;
     check_sha(sha)?;
-    gitrun::run_ok(git, root, &["switch", "-c", name, sha], &[], None)?;
+    git_run_ok(git, root, &["switch", "-c", name, sha], &[], None)?;
     Ok(())
 }
 
 pub fn delete_branch(git: &Path, root: &Path, name: &str) -> Result<(), String> {
-    gitrun::run_ok(git, root, &["branch", "-D", name], &[], None)?;
+    check_branch(git, root, name)?;
+    git_run_ok(git, root, &["branch", "-D", name], &[], None)?;
     Ok(())
 }
 
 pub fn resolve_ref(git: &Path, root: &Path, name: &str) -> Result<String, String> {
-    let out = gitrun::run_ok(git, root, &["rev-parse", name], &[], None)?;
+    check_sha(name)?;
+    let out = git_run_ok(git, root, &["rev-parse", name], &[], None)?;
     Ok(out.text().trim().to_string())
 }
 
 pub fn branch_shas(git: &Path, root: &Path) -> Result<Vec<(String, String)>, String> {
-    let out = gitrun::run_ok(git, root, &["branch", "--format=%(refname:short)%00%(objectname)"], &[], None)?;
+    let out = git_run_ok(git, root, &["branch", "--format=%(refname:short)%00%(objectname)"], &[], None)?;
     let mut pairs = Vec::new();
     for line in out.text().lines() {
         let parts: Vec<&str> = line.split('\0').collect();
@@ -1347,13 +1502,19 @@ pub fn branch_shas(git: &Path, root: &Path) -> Result<Vec<(String, String)>, Str
 }
 
 pub fn create_tag(git: &Path, root: &Path, name: &str, message: Option<&str>) -> Result<(), String> {
+    check_tag(git, root, name)?;
     let args = if let Some(msg) = message {
         vec!["tag", "-a", name, "-m", msg]
     } else {
         vec!["tag", name]
     };
-    gitrun::run_ok(git, root, &args, &[], None)?;
+    git_run_ok(git, root, &args, &[], None)?;
     Ok(())
+}
+
+pub fn checkout_commit(git: &Path, root: &Path, sha: &str) -> Result<(), String> {
+    check_sha(sha)?;
+    git_run_ok(git, root, &["checkout", sha], &[], None).map(|_| ())
 }
 
 pub fn switch_branch(git: &Path, root: &Path, name: &str) -> Result<(), String> {
@@ -1365,26 +1526,38 @@ pub fn switch_branch(git: &Path, root: &Path, name: &str) -> Result<(), String> 
             return Err(clash_error("esa rama", clashes));
         }
         stash_local(git, root)?;
-        if let Err(err) = gitrun::run_ok(git, root, &["switch", "--", name], &[], None) {
+        if let Err(err) = git_run_ok(git, root, &["switch", "--", name], &[], None) {
             let _ = stash_pop(git, root);
             return Err(err);
         }
         if stash_pop(git, root).is_err() {
-            let _ = gitrun::run_ok(git, root, &["switch", "-"], &[], None);
+            let _ = git_run_ok(git, root, &["switch", "-"], &[], None);
             let _ = stash_pop(git, root);
             return Err("Hay cambios locales que chocan con esa rama. No se hizo el cambio.".into());
         }
         return Ok(());
     }
-    gitrun::run_ok(git, root, &["switch", "--", name], &[], None)?;
+    git_run_ok(git, root, &["switch", "--", name], &[], None)?;
     Ok(())
 }
 
+fn check_tag(git: &Path, root: &Path, name: &str) -> Result<(), String> {
+    if name.is_empty() || name.starts_with('-') || name.contains(['\n', '\r', ' ']) {
+        return Err("El nombre de la etiqueta no es válido.".into());
+    }
+    let out = git_run(git, root, &["check-ref-format", &format!("refs/tags/{name}")], &[], None)?;
+    if out.ok() {
+        Ok(())
+    } else {
+        Err("El nombre de la etiqueta no es válido.".into())
+    }
+}
+
 pub fn check_branch(git: &Path, root: &Path, name: &str) -> Result<(), String> {
-    if name.is_empty() || name.contains(['\n', '\r', ' ']) {
+    if name.is_empty() || name.starts_with('-') || name.contains(['\n', '\r', ' ']) {
         return Err("El nombre de la rama no es válido.".into());
     }
-    let out = gitrun::run(git, root, &["check-ref-format", "--branch", name], &[], None)?;
+    let out = git_run(git, root, &["check-ref-format", "--branch", name], &[], None)?;
     if out.ok() {
         Ok(())
     } else {
@@ -1421,12 +1594,12 @@ fn nul_paths(out: &GitOut) -> HashSet<String> {
 }
 
 fn diff_names(git: &Path, root: &Path, a: &str, b: &str) -> Result<HashSet<String>, String> {
-    let out = gitrun::run_ok(git, root, &["diff", "--name-only", "-z", a, b], &[], None)?;
+    let out = git_run_ok(git, root, &["diff", "--name-only", "-z", a, b], &[], None)?;
     Ok(nul_paths(&out))
 }
 
 fn tree_names(git: &Path, root: &Path, tree: &str) -> Result<HashSet<String>, String> {
-    let out = gitrun::run_ok(git, root, &["ls-tree", "-r", "--name-only", "-z", tree], &[], None)?;
+    let out = git_run_ok(git, root, &["ls-tree", "-r", "--name-only", "-z", tree], &[], None)?;
     Ok(nul_paths(&out))
 }
 
@@ -1464,7 +1637,7 @@ fn merge_base_or_dirty(
     root: &Path,
     other: &str,
 ) -> Result<Option<String>, String> {
-    let out = gitrun::run(git, root, &["merge-base", "HEAD", other], &[], None)?;
+    let out = git_run(git, root, &["merge-base", "HEAD", other], &[], None)?;
     if out.ok() {
         let sha = out.text().trim().to_string();
         if sha.is_empty() {
@@ -1501,13 +1674,13 @@ fn rebase_clashes(git: &Path, root: &Path, upstream: &str) -> Result<Vec<String>
 }
 
 fn stash_local(git: &Path, root: &Path) -> Result<(), String> {
-    gitrun::run_ok(git, root, &["stash", "push", "-u", "-m", AUTO_STASH], &[], None)?;
+    git_run_ok(git, root, &["stash", "push", "-u", "-m", AUTO_STASH], &[], None)?;
     Ok(())
 }
 
 fn rebase_in_progress(git: &Path, root: &Path) -> bool {
     for name in ["rebase-merge", "rebase-apply"] {
-        let Ok(out) = gitrun::run(git, root, &["rev-parse", "--git-path", name], &[], None) else {
+        let Ok(out) = git_run(git, root, &["rev-parse", "--git-path", name], &[], None) else {
             continue;
         };
         if !out.ok() {
@@ -1527,7 +1700,7 @@ fn rebase_in_progress(git: &Path, root: &Path) -> bool {
 }
 
 pub fn worktrees(git: &Path, root: &Path) -> Result<Vec<Worktree>, String> {
-    let out = gitrun::run_ok(git, root, &["worktree", "list", "--porcelain"], &[], None)?;
+    let out = git_run_ok(git, root, &["worktree", "list", "--porcelain"], &[], None)?;
     let mut list = Vec::new();
     let mut current = Worktree {
         path: String::new(),
@@ -1564,10 +1737,33 @@ pub fn worktrees(git: &Path, root: &Path) -> Result<Vec<Worktree>, String> {
     Ok(list)
 }
 
+pub fn normalize_worktree_path(path: &Path, must_exist: bool) -> Result<PathBuf, String> {
+    if !path.is_absolute() {
+        return Err("La ruta del worktree debe ser absoluta.".into());
+    }
+    let text = path.to_string_lossy();
+    if text.starts_with('-') {
+        return Err("La ruta del worktree no es válida.".into());
+    }
+    if must_exist {
+        path.canonicalize()
+            .map_err(|_| "La ruta del worktree no es válida.".to_string())
+    } else {
+        Ok(path.to_path_buf())
+    }
+}
+
 pub fn add_worktree(git: &Path, root: &Path, path: &Path, branch: &str) -> Result<(), String> {
     check_branch(git, root, branch)?;
+    let path = normalize_worktree_path(path, false)?;
     let path_text = path.to_string_lossy().to_string();
-    gitrun::run_ok(git, root, &["worktree", "add", &path_text, branch], &[], None)?;
+    git_run_ok(
+        git,
+        root,
+        &["worktree", "add", "--", &path_text, branch],
+        &[],
+        None,
+    )?;
     Ok(())
 }
 
@@ -1575,13 +1771,14 @@ pub fn remove_worktree(git: &Path, root: &Path, path: &Path, confirm: bool) -> R
     if !confirm {
         return Err("Quitar un worktree pide confirmación.".into());
     }
+    let path = normalize_worktree_path(path, true)?;
     let path_text = path.to_string_lossy().to_string();
-    gitrun::run_ok(git, root, &["worktree", "remove", &path_text], &[], None)?;
+    git_run_ok(git, root, &["worktree", "remove", "--", &path_text], &[], None)?;
     Ok(())
 }
 
 pub fn stash_list(git: &Path, root: &Path) -> Result<Vec<String>, String> {
-    let out = gitrun::run_ok(git, root, &["stash", "list"], &[], None)?;
+    let out = git_run_ok(git, root, &["stash", "list"], &[], None)?;
     Ok(out.text().lines().map(|l| l.to_string()).filter(|l| !l.is_empty()).collect())
 }
 
@@ -1594,13 +1791,13 @@ pub struct StashRef {
 }
 
 pub fn stash_refs(git: &Path, root: &Path) -> Result<Vec<StashRef>, String> {
-    let out = gitrun::run(
-        git,
-        root,
-        &["log", "-g", "refs/stash", "--format=%H%x1f%P%x1f%gd%x1f%gs"],
-        &[],
-        None,
-    )?;
+    let pin_sig = repo_trust::pins_active(git, root)?.then_some("--no-show-signature");
+    let mut args = vec!["log", "-g", "refs/stash"];
+    if let Some(flag) = pin_sig {
+        args.push(flag);
+    }
+    args.push("--format=%H%x1f%P%x1f%gd%x1f%gs");
+    let out = git_run(git, root, &args, &[], None)?;
     if !out.ok() {
         return Ok(Vec::new());
     }
@@ -1626,11 +1823,16 @@ pub fn stash_refs(git: &Path, root: &Path) -> Result<Vec<StashRef>, String> {
     Ok(list)
 }
 
-pub fn stash_push(git: &Path, root: &Path, message: &str) -> Result<(), String> {
+pub fn stash_push(git: &Path, root: &Path, message: &str, staged: bool) -> Result<(), String> {
     if message.contains(['\n', '\r', '\0']) {
         return Err("El mensaje del stash no es válido.".into());
     }
-    gitrun::run_ok(git, root, &["stash", "push", "-m", message], &[], None)?;
+    let mut args = vec!["stash", "push"];
+    if staged {
+        args.push("--staged");
+    }
+    args.extend(["-m", message]);
+    git_run_ok(git, root, &args, &[], None)?;
     Ok(())
 }
 
@@ -1648,7 +1850,7 @@ pub fn stash_selector(sel: &str) -> Result<String, String> {
 
 pub fn stash_apply(git: &Path, root: &Path, sel: &str) -> Result<(), String> {
     let id = stash_selector(sel)?;
-    gitrun::run_ok(git, root, &["stash", "apply", "--", &id], &[], None)?;
+    git_run_ok(git, root, &["stash", "apply", "--", &id], &[], None)?;
     Ok(())
 }
 
@@ -1658,7 +1860,7 @@ pub fn stash_pop(git: &Path, root: &Path) -> Result<(), String> {
 
 pub fn stash_pop_at(git: &Path, root: &Path, sel: &str) -> Result<(), String> {
     let id = stash_selector(sel)?;
-    gitrun::run_ok(git, root, &["stash", "pop", "--", &id], &[], None)?;
+    git_run_ok(git, root, &["stash", "pop", "--", &id], &[], None)?;
     Ok(())
 }
 
@@ -1671,7 +1873,7 @@ pub fn stash_drop_at(git: &Path, root: &Path, sel: &str, confirm: bool) -> Resul
         return Err("Soltar un stash pide confirmación.".into());
     }
     let id = stash_selector(sel)?;
-    gitrun::run_ok(git, root, &["stash", "drop", "--", &id], &[], None)?;
+    git_run_ok(git, root, &["stash", "drop", "--", &id], &[], None)?;
     Ok(())
 }
 
@@ -1689,9 +1891,9 @@ pub fn merge(git: &Path, root: &Path, branch: &str, message: &str) -> Result<Git
         stash_local(git, root)?;
     }
     let out = if message.trim().is_empty() {
-        gitrun::run(git, root, &["merge", "--no-edit", "--", branch], &[], None)?
+        git_run(git, root, &["merge", "--no-edit", "--", branch], &[], None)?
     } else {
-        gitrun::run(git, root, &["merge", "--no-ff", "-m", message, "--", branch], &[], None)?
+        git_run(git, root, &["merge", "--no-ff", "-m", message, "--", branch], &[], None)?
     };
     if dirty {
         if let Err(err) = stash_pop(git, root) {
@@ -1716,7 +1918,7 @@ pub fn rebase(git: &Path, root: &Path, upstream: &str) -> Result<(), String> {
         }
         stash_local(git, root)?;
     }
-    if let Err(err) = gitrun::run_ok(git, root, &["rebase", upstream], &[], None) {
+    if let Err(err) = git_run_ok(git, root, &["rebase", "--", upstream], &[], None) {
         if dirty && rebase_in_progress(git, root) {
             return Err(format!("{err} Tu trabajo quedó en el stash."));
         }
@@ -1736,11 +1938,11 @@ pub fn cherry_pick(git: &Path, root: &Path, sha: &str, message: &str) -> Result<
     if message.contains('\0') {
         return Err("El mensaje no es válido.".into());
     }
-    gitrun::run_ok(git, root, &["cherry-pick", sha], &[], None)?;
+    git_run_ok(git, root, &["cherry-pick", sha], &[], None)?;
     if message.trim().is_empty() {
         return Ok(());
     }
-    gitrun::run_ok(git, root, &["commit", "--amend", "-F", "-"], &[], Some(message.as_bytes()))?;
+    git_run_ok(git, root, &["commit", "--amend", "-F", "-"], &[], Some(message.as_bytes()))?;
     Ok(())
 }
 
@@ -1749,29 +1951,34 @@ pub fn replay(git: &Path, root: &Path, base: &str, steps: &[ReplayStep]) -> Resu
     if !status(git, root)?.is_empty() {
         return Err("Guarda o stashea tus cambios antes de reescribir el historial.".into());
     }
-    let head = gitrun::run_ok(git, root, &["rev-parse", "HEAD"], &[], None)?;
+    let head = git_run_ok(git, root, &["rev-parse", "HEAD"], &[], None)?;
     let saved = head.text().trim().to_string();
-    if let Err(err) = gitrun::run_ok(git, root, &["reset", "--hard", base], &[], None) {
+    if let Err(err) = git_run_ok(git, root, &["reset", "--hard", base], &[], None) {
         return Err(err);
     }
+    let result = replay_steps(git, root, steps);
+    if result.is_err() {
+        let _ = git_run_ok(git, root, &["reset", "--hard", &saved], &[], None);
+    }
+    result
+}
+
+fn replay_steps(git: &Path, root: &Path, steps: &[ReplayStep]) -> Result<(), String> {
     for step in steps {
         if step.action == "drop" {
             continue;
         }
         if step.action != "pick" && step.action != "reword" {
-            let _ = gitrun::run(git, root, &["reset", "--hard", &saved], &[], None);
             return Err("La acción de rebase no es válida.".into());
         }
         check_sha(&step.sha)?;
-        if let Err(err) = gitrun::run_ok(git, root, &["cherry-pick", &step.sha], &[], None) {
-            return Err(err);
-        }
+        git_run_ok(git, root, &["cherry-pick", &step.sha], &[], None)?;
         if step.action == "reword" {
             let message = step.message.clone().unwrap_or_default();
             if message.trim().is_empty() {
                 return Err("Reescribir un commit pide un mensaje.".into());
             }
-            gitrun::run_ok(git, root, &["commit", "--amend", "-F", "-"], &[], Some(message.as_bytes()))?;
+            git_run_ok(git, root, &["commit", "--amend", "-F", "-"], &[], Some(message.as_bytes()))?;
         }
     }
     Ok(())
@@ -1782,14 +1989,14 @@ pub fn reset_hard(git: &Path, root: &Path, target: &str, confirm: bool) -> Resul
         return Err("Reset hard pide confirmación.".into());
     }
     check_sha(target)?;
-    let head = gitrun::run_ok(git, root, &["rev-parse", "HEAD"], &[], None)?;
+    let head = git_run_ok(git, root, &["rev-parse", "HEAD"], &[], None)?;
     let previous = head.text().trim().to_string();
-    gitrun::run_ok(git, root, &["reset", "--hard", target], &[], None)?;
+    git_run_ok(git, root, &["reset", "--hard", target], &[], None)?;
     Ok(previous)
 }
 
 pub fn head_sha(git: &Path, root: &Path) -> Result<String, String> {
-    let out = gitrun::run_ok(git, root, &["rev-parse", "HEAD"], &[], None)?;
+    let out = git_run_ok(git, root, &["rev-parse", "HEAD"], &[], None)?;
     Ok(out.text().trim().to_string())
 }
 
@@ -1828,7 +2035,7 @@ pub fn conflict_text(git: &Path, root: &Path, path: &str) -> Result<ConflictText
 
 fn show_stage(git: &Path, root: &Path, path: &str, stage: u8) -> Result<String, String> {
     let spec = format!(":{stage}:{path}");
-    let out = gitrun::run_ok(git, root, &["show", &spec], &[], None)?;
+    let out = git_run_ok(git, root, &["show", &spec], &[], None)?;
     Ok(out.text())
 }
 
@@ -1838,8 +2045,8 @@ pub fn resolve_side(git: &Path, root: &Path, path: &str, ours: bool, confirm: bo
     }
     let rel = relative_in_repo(path)?;
     let side = if ours { "--ours" } else { "--theirs" };
-    gitrun::run_ok(git, root, &["checkout", side, "--", &rel], &[], None)?;
-    gitrun::run_ok(git, root, &["add", "--", &rel], &[], None)?;
+    git_run_ok(git, root, &["checkout", side, "--", &rel], &[], None)?;
+    git_run_ok(git, root, &["add", "--", &rel], &[], None)?;
     Ok(())
 }
 
@@ -1870,12 +2077,12 @@ pub fn write_result(_git: &Path, root: &Path, path: &str, text: &str) -> Result<
 
 pub fn mark_resolved(git: &Path, root: &Path, path: &str) -> Result<(), String> {
     let rel = relative_in_repo(path)?;
-    gitrun::run_ok(git, root, &["add", "--", &rel], &[], None)?;
+    git_run_ok(git, root, &["add", "--", &rel], &[], None)?;
     Ok(())
 }
 
 pub fn unmerged(git: &Path, root: &Path) -> Result<String, String> {
-    let out = gitrun::run_ok(git, root, &["ls-files", "-u"], &[], None)?;
+    let out = git_run_ok(git, root, &["ls-files", "-u"], &[], None)?;
     Ok(out.text())
 }
 
@@ -1896,7 +2103,16 @@ pub fn sync(
     push_remote: Option<&str>,
     interactive: bool,
 ) -> Result<SyncResult, String> {
+    if let Some(profile_id) = profile_id {
+        if profile_id.contains(['\n', '\r', '\0']) {
+            return Err("El perfil no es válido.".into());
+        }
+    }
     let mut arg_owned: Vec<String> = Vec::new();
+    if repo_trust::pins_active(git, root)? && helper.is_none() {
+        arg_owned.push("-c".into());
+        arg_owned.push("credential.helper=".into());
+    }
     if let Some(helper) = helper {
         arg_owned.push("-c".into());
         arg_owned.push("credential.helper=".into());
@@ -1912,7 +2128,13 @@ pub fn sync(
         "push" => {
             if let Some(remote) = push_remote {
                 check_remote_name(remote)?;
-                arg_owned.extend(["push".into(), "-u".into(), remote.to_string(), "HEAD".into()]);
+                arg_owned.extend([
+                    "push".into(),
+                    "-u".into(),
+                    "--".into(),
+                    remote.to_string(),
+                    "HEAD".into(),
+                ]);
             } else if has_upstream(git, root) {
                 arg_owned.push("push".into());
             } else {
@@ -1925,23 +2147,29 @@ pub fn sync(
         _ => return Err("Esa acción de red no existe.".into()),
     }
     let mut env: Vec<(&str, String)> = Vec::new();
-    let owned_pass;
+    let mut askpass_file: Option<PathBuf> = None;
     if let Some(pass) = passphrase {
         if pass.contains(['\n', '\r', '\0']) {
             return Err("La frase no es válida.".into());
         }
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let exe_text = exe.to_string_lossy().to_string();
-        owned_pass = pass.to_string();
-        env.push(("STASHMANGO_SSH_PASS", owned_pass));
-        env.push(("SSH_ASKPASS", exe_text));
-        env.push(("SSH_ASKPASS_REQUIRE", "force".into()));
+        let path = write_askpass_file(pass)?;
+        askpass_file = Some(path.clone());
+        env.push(("STASHMANGO_SSH_PASS_FILE", path.to_string_lossy().to_string()));
+        env.push(("SSH_ASKPASS", exe.to_string_lossy().to_string()));
         env.push(("DISPLAY", "1".into()));
+        // Sin tty ssh ya usa askpass; accept-new permite confirmar hosts
+        // nuevos sin tty en vez de fallar siempre.
+        let ssh = std::env::var("GIT_SSH_COMMAND").unwrap_or_else(|_| "ssh".into());
+        env.push(("GIT_SSH_COMMAND", format!("{ssh} -o StrictHostKeyChecking=accept-new")));
+    } else if interactive && repo_trust::pins_active(git, root)? {
+        let ssh = std::env::var("GIT_SSH_COMMAND").unwrap_or_else(|_| "ssh".into());
+        env.push((
+            "GIT_SSH_COMMAND",
+            format!("{ssh} -o StrictHostKeyChecking=accept-new"),
+        ));
     }
     if let Some(profile_id) = profile_id {
-        if profile_id.contains(['\n', '\r', '\0']) {
-            return Err("El perfil no es válido.".into());
-        }
         env.push(("STASHMANGO_PROFILE", profile_id.to_string()));
     }
     if !interactive {
@@ -1952,7 +2180,11 @@ pub fn sync(
     }
     let arg_refs: Vec<&str> = arg_owned.iter().map(|s| s.as_str()).collect();
     let env_refs: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let out = gitrun::run_slow(git, root, &arg_refs, &env_refs, None)?;
+    let out = git_run_slow(git, root, &arg_refs, &env_refs, None);
+    if let Some(path) = askpass_file {
+        let _ = std::fs::remove_file(path);
+    }
+    let out = out?;
     if out.ok() {
         Ok(SyncResult::Done { output: out.text() })
     } else {
@@ -1961,7 +2193,7 @@ pub fn sync(
 }
 
 fn has_upstream(git: &Path, root: &Path) -> bool {
-    gitrun::run(
+    git_run(
         git,
         root,
         &["rev-parse", "--abbrev-ref", "@{upstream}"],
@@ -1973,14 +2205,14 @@ fn has_upstream(git: &Path, root: &Path) -> bool {
 }
 
 fn current_branch(git: &Path, root: &Path) -> Result<String, String> {
-    Ok(gitrun::run_ok(git, root, &["branch", "--show-current"], &[], None)?
+    Ok(git_run_ok(git, root, &["branch", "--show-current"], &[], None)?
         .text()
         .trim()
         .to_string())
 }
 
 fn remotes(git: &Path, root: &Path) -> Result<Vec<String>, String> {
-    let out = gitrun::run_ok(git, root, &["remote"], &[], None)?;
+    let out = git_run_ok(git, root, &["remote"], &[], None)?;
     Ok(out
         .text()
         .lines()
@@ -1991,6 +2223,7 @@ fn remotes(git: &Path, root: &Path) -> Result<Vec<String>, String> {
 
 fn check_remote_name(remote: &str) -> Result<(), String> {
     if remote.is_empty()
+        || remote.starts_with('-')
         || remote.len() > 100
         || remote
             .chars()
@@ -2002,7 +2235,7 @@ fn check_remote_name(remote: &str) -> Result<(), String> {
 }
 
 fn remote_url_named(git: &Path, root: &Path, name: &str) -> Result<String, String> {
-    let out = gitrun::run(git, root, &["remote", "get-url", name], &[], None)?;
+    let out = git_run(git, root, &["remote", "get-url", name], &[], None)?;
     if out.ok() {
         Ok(out.text().trim().to_string())
     } else {
@@ -2015,7 +2248,7 @@ pub fn remote_url(git: &Path, root: &Path) -> Result<String, String> {
     if !url.is_empty() {
         return Ok(url);
     }
-    let out = gitrun::run_ok(git, root, &["remote"], &[], None)?;
+    let out = git_run_ok(git, root, &["remote"], &[], None)?;
     for name in out.text().lines().map(str::trim).filter(|line| !line.is_empty()) {
         let url = remote_url_named(git, root, name)?;
         if !url.is_empty() {
@@ -2034,7 +2267,7 @@ pub fn open_external(root: &Path, path: &str) -> Result<(), String> {
 pub fn git_credential_password(git: &Path, host: &str) -> Result<String, String> {
     crate::secret::forge_host(host)?;
     let input = format!("protocol=https\nhost={host}\n\n");
-    let out = gitrun::run(
+    let out = git_run(
         git,
         &std::env::temp_dir(),
         &["credential", "fill"],
@@ -2053,23 +2286,23 @@ pub fn git_credential_password(git: &Path, host: &str) -> Result<String, String>
 
 pub fn mergetool(git: &Path, root: &Path, path: &str) -> Result<(), String> {
     let rel = relative_in_repo(path)?;
-    let tool = gitrun::run(git, root, &["config", "--get", "merge.tool"], &[], None)?;
+    let tool = git_run(git, root, &["config", "--get", "merge.tool"], &[], None)?;
     if !tool.ok() || tool.text().trim().is_empty() {
         return Err("Este repo no tiene merge.tool.".into());
     }
-    gitrun::run_ok(git, root, &["mergetool", "--no-prompt", "--", &rel], &[], None)?;
+    git_run_ok(git, root, &["mergetool", "--no-prompt", "--", &rel], &[], None)?;
     Ok(())
 }
 
 pub fn commit_files(git: &Path, root: &Path, sha: &str) -> Result<Vec<String>, String> {
     check_sha(sha)?;
-    let out = gitrun::run_ok(git, root, &["diff-tree", "--no-commit-id", "--name-only", "-r", sha], &[], None)?;
+    let out = git_run_ok(git, root, &["diff-tree", "--no-commit-id", "--name-only", "-r", sha], &[], None)?;
     Ok(out.text().lines().map(|l| l.to_string()).filter(|l| !l.is_empty()).collect())
 }
 
 pub fn commit_message(git: &Path, root: &Path, sha: &str) -> Result<String, String> {
     check_sha(sha)?;
-    let out = gitrun::run_ok(git, root, &["log", "-1", "--format=%B", sha], &[], None)?;
+    let out = git_run_ok(git, root, &["log", "-1", "--format=%B", sha], &[], None)?;
     Ok(out.text())
 }
 
@@ -2081,18 +2314,19 @@ pub fn amend_message(git: &Path, root: &Path, sha: &str, message: &str) -> Resul
     if message.contains('\0') {
         return Err("El mensaje no es válido.".into());
     }
-    let target = gitrun::run_ok(git, root, &["rev-parse", sha], &[], None)?
+    let target = git_run_ok(git, root, &["rev-parse", sha], &[], None)?
         .text()
         .trim()
         .to_string();
-    if target == head_sha(git, root)? {
+    let original = head_sha(git, root)?;
+    if target == original {
         if status(git, root)?.iter().any(|f| f.staged || f.conflict) {
             return Err("Hay cambios preparados; sácalos del stage antes de enmendar.".into());
         }
-        gitrun::run_ok(git, root, &["commit", "--amend", "-F", "-"], &[], Some(message.as_bytes()))?;
+        git_run_ok(git, root, &["commit", "--amend", "-F", "-"], &[], Some(message.as_bytes()))?;
         return Ok(());
     }
-    let anc = gitrun::run(git, root, &["merge-base", "--is-ancestor", &target, "HEAD"], &[], None)?;
+    let anc = git_run(git, root, &["merge-base", "--is-ancestor", &target, "HEAD"], &[], None)?;
     if !anc.ok() {
         return Err("Ese commit no pertenece a la rama actual.".into());
     }
@@ -2100,21 +2334,81 @@ pub fn amend_message(git: &Path, root: &Path, sha: &str, message: &str) -> Resul
         return Err("Guarda o stashea tus cambios antes de reescribir el historial.".into());
     }
     let range = format!("{target}..HEAD");
-    let merges = gitrun::run_ok(git, root, &["rev-list", "--min-parents=2", &range], &[], None)?;
+    let merges = git_run_ok(git, root, &["rev-list", "--min-parents=2", &range], &[], None)?;
     if !merges.text().trim().is_empty() {
         return Err("Hay merges después de ese commit; no se puede reescribir el mensaje.".into());
     }
-    let list = gitrun::run_ok(git, root, &["rev-list", "--reverse", &range], &[], None)?;
+    let list = git_run_ok(git, root, &["rev-list", "--reverse", &range], &[], None)?;
     let descendants: Vec<String> = list
         .text()
         .lines()
         .map(|l| l.trim().to_string())
         .filter(|l| !l.is_empty())
         .collect();
-    gitrun::run_ok(git, root, &["reset", "--hard", &target], &[], None)?;
-    gitrun::run_ok(git, root, &["commit", "--amend", "-F", "-"], &[], Some(message.as_bytes()))?;
+    git_run_ok(git, root, &["reset", "--hard", &target], &[], None)?;
+    let result = amend_ancestors(git, root, message.as_bytes(), &descendants);
+    if result.is_err() {
+        let _ = git_run_ok(git, root, &["reset", "--hard", &original], &[], None);
+    }
+    result
+}
+
+fn amend_ancestors(git: &Path, root: &Path, message: &[u8], descendants: &[String]) -> Result<(), String> {
+    git_run_ok(git, root, &["commit", "--amend", "-F", "-"], &[], Some(message))?;
     for sha in descendants {
-        gitrun::run_ok(git, root, &["cherry-pick", &sha], &[], None)?;
+        git_run_ok(git, root, &["cherry-pick", sha], &[], None)?;
+    }
+    Ok(())
+}
+
+#[doc(hidden)]
+pub fn write_askpass_file_for_test(pass: &str) -> Result<PathBuf, String> {
+    write_askpass_file(pass)
+}
+
+/// La passphrase viaja en un archivo temporal de un solo uso: el entorno
+/// del proceso git lo heredan hooks y helpers, que no deben leerla.
+fn write_askpass_file(pass: &str) -> Result<PathBuf, String> {
+    use std::fs::OpenOptions;
+    use std::io::Write;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let path = std::env::temp_dir().join(format!("stashmango-askpass-{}-{nanos}", std::process::id()));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|e| e.to_string())?;
+    file.write_all(pass.as_bytes()).map_err(|e| e.to_string())?;
+    drop(file);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(windows)]
+    {
+        restrict_askpass_acl(&path)?;
+    }
+    Ok(path)
+}
+
+#[cfg(windows)]
+fn restrict_askpass_acl(path: &Path) -> Result<(), String> {
+    use std::process::Command;
+    let user = std::env::var("USERNAME").map_err(|e| e.to_string())?;
+    let path_s = path.to_string_lossy();
+    let grant = format!("{user}:(F)");
+    let status = Command::new("icacls")
+        .args([path_s.as_ref(), "/inheritance:r", "/grant:r", &grant])
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !status.success() {
+        let _ = std::fs::remove_file(path);
+        return Err("No se pudo restringir el archivo askpass.".into());
     }
     Ok(())
 }
@@ -2135,14 +2429,14 @@ pub fn push_command_args(helper: &Path) -> Vec<String> {
 }
 
 fn check_sha(value: &str) -> Result<(), String> {
-    if value.len() < 4
-        || value.len() > 80
-        || !value.chars().all(|c| c.is_ascii_hexdigit() || c == '-' || c == '_' || c == '/' || c == '.')
+    // Acepta un SHA hex o un nombre de ref (rama/etiqueta) como destino.
+    // Los args van sin shell; esto solo evita flags y entradas rotas.
+    if value.is_empty()
+        || value.len() > 256
+        || value.starts_with('-')
+        || value.contains([' ', '\n', '\r', '\t', '\0'])
+        || value.contains("..")
     {
-        // Las ramas también llegan como destino de reset. check-ref-format cubre ramas;
-        // un SHA es hex. Aceptamos hex o un nombre de rama sin espacios.
-    }
-    if value.is_empty() || value.contains([' ', '\n', '\r', '\0']) || value.contains("..") {
         return Err("El destino no es válido.".into());
     }
     Ok(())
@@ -2153,8 +2447,20 @@ fn relative_in_repo(path: &str) -> Result<String, String> {
         return Err("La ruta no es válida.".into());
     }
     let p = Path::new(path);
-    if p.is_absolute() || p.components().any(|c| matches!(c, Component::ParentDir)) {
+    if p.is_absolute()
+        || p.components().any(|c| {
+            matches!(
+                c,
+                Component::ParentDir | Component::Prefix(_) | Component::RootDir
+            )
+        })
+    {
         return Err("La ruta sale del repositorio.".into());
+    }
+    if p.components().any(|c| {
+        matches!(c, Component::Normal(name) if name.to_string_lossy().eq_ignore_ascii_case(".git"))
+    }) {
+        return Err("La ruta no es válida.".into());
     }
     Ok(path.replace('\\', "/"))
 }
@@ -2166,11 +2472,20 @@ fn canonical_inside(root: &Path, rel: &str) -> Result<PathBuf, String> {
     if !full_c.starts_with(&root_c) {
         return Err("La ruta sale del repositorio.".into());
     }
+    if full_c.components().any(|c| {
+        matches!(c, Component::Normal(name) if name.to_string_lossy().eq_ignore_ascii_case(".git"))
+    }) {
+        return Err("La ruta no es válida.".into());
+    }
     Ok(full_c)
 }
 
 fn worktree_size(root: &Path, rel: &str) -> u64 {
-    root.join(rel).metadata().map(|m| m.len()).unwrap_or(0)
+    canonical_inside(root, rel)
+        .ok()
+        .and_then(|p| p.metadata().ok())
+        .map(|m| m.len())
+        .unwrap_or(0)
 }
 
 fn fs_read(root: &Path, rel: &str) -> Result<String, String> {

@@ -28,6 +28,8 @@
     stashRefs = [],
     pendingConflicts = 0,
     preferences = null,
+    scrollTop = 0,
+    viewportHeight = 800,
   } = $props();
   let refMenu = $state(null);
   const row = 36;
@@ -37,6 +39,7 @@
   const tonesPastel = ["#fab1a0", "#74b9ff", "#55efc4", "#ffeaa7", "#a29bfe", "#fd79a8", "#81ecec", "#ff7675", "#74b9ff", "#dfe6e9"];
   const tonesDark = ["#2d3436", "#636e72", "#b2bec3", "#dfe6e9", "#74b9ff", "#81ecec", "#55efc4", "#ffeaa7", "#fab1a0", "#ff7675"];
   const tonesNeon = ["#00ff9f", "#00e5ff", "#ff00ff", "#ffff00", "#ff0099", "#00ff00", "#ff6600", "#6600ff", "#00ffff", "#ff3300"];
+  const stashColor = "#2ec8c0";
 
   const palettes = [tones, tonesAlt, tonesVibrant, tonesPastel, tonesDark, tonesNeon];
   let activeTones = $derived(preferences?.graphColorIndex != null ? palettes[preferences.graphColorIndex % palettes.length] : tones);
@@ -48,14 +51,10 @@
     rose: "#e14b8c",
   });
 
-  function filterRefs(refs, visibility = "all") {
-    if (!refs || visibility === "all") return refs;
+  function filterRefs(chips, visibility = "all") {
+    if (!chips || visibility === "all") return chips;
     if (visibility === "none") return [];
-    return refs.filter((ref) => {
-      const label = ref.label || ref.name || "";
-      const isRemote = label.includes("/") || ref.type === "remote";
-      return visibility === "local" ? !isRemote : isRemote;
-    });
+    return chips.filter((chip) => (visibility === "local" ? chip.kind !== "remote" : chip.kind === "remote"));
   }
 
   function tone(index) {
@@ -144,6 +143,31 @@
   });
 
   let laneCount = $derived(rows.length ? Math.max(...rows.map((commit) => commit.lane)) + 1 : 0);
+  let chipsById = $derived.by(() => {
+    const map = new Map();
+    for (const commit of rows) map.set(commit.id, refChips(commit.refs, branches));
+    return map;
+  });
+  let indexById = $derived.by(() => {
+    const map = new Map();
+    rows.forEach((commit, index) => map.set(commit.id, index));
+    return map;
+  });
+  let worktreeBranches = $derived.by(() => {
+    const map = new Map();
+    for (const tree of worktrees || []) {
+      if (tree.branch && !sameWorktreePath(tree.path, repoPath)) map.set(tree.branch, tree.path);
+    }
+    return map;
+  });
+  function worktreeOf(chip) {
+    return chip?.kind === "local" ? worktreeBranches.get(chip.label) : undefined;
+  }
+  const ROW_BUFFER = 24;
+  let viewStart = $derived(Math.max(0, Math.floor(scrollTop / row) - ROW_BUFFER));
+  let viewEnd = $derived(Math.min(rows.length, Math.ceil((scrollTop + viewportHeight) / row) + ROW_BUFFER));
+  let visible = $derived(rows.slice(viewStart, viewEnd));
+  let selectedIndex = $derived(indexById.get(selected) ?? -1);
   let fit = $derived(graphFit(laneCount, graphWidth));
 
   function x(lane) {
@@ -194,12 +218,14 @@
 
   function openRefs(event, chips) {
     event.stopPropagation();
+    const items = chips.filter((chip) => chip.kind !== "head");
+    if (!items.length) return;
     const rect = event.currentTarget.getBoundingClientRect();
     const place = menuPosition(rect.left, rect.bottom + 6, 280, 220, {
       width: window.innerWidth,
       height: window.innerHeight,
     });
-    refMenu = { ...place, chips };
+    refMenu = { ...place, chips: items };
   }
 
   function chooseRef(chip) {
@@ -220,7 +246,7 @@
 
   function isRowHighlighted(commit) {
     if (!hoverBranch || !preferences?.highlightBranchRows) return false;
-    return commit.refs?.some((ref) => ref.label === hoverBranch || ref.name === hoverBranch);
+    return (chipsById.get(commit.id) || []).some((chip) => chip.label === hoverBranch);
   }
 </script>
 
@@ -248,12 +274,14 @@
   <div class="body">
   {#if fields.includes("refs")}
   <div class="refcol">
-    {#each rows as commit (commit.id)}
-      {@const filteredRefs = preferences?.showBranchesInGraph ? filterRefs(commit.refs, preferences?.graphBranchVisibility) : []}
-      {@const packed = packRefs(refChips(filteredRefs))}
-      <div class="refcell" class:selected={selected === commit.id} class:pending={commit.pending} class:stash={commit.stash} style:--lane-color={commit.pending || commit.stash ? "#f5b942" : tone(commit.lane)} role="presentation">
+    <div class="spacer" style:height="{viewStart * row}px"></div>
+    {#each visible as commit (commit.id)}
+      {@const chips = chipsById.get(commit.id) || []}
+      {@const filteredRefs = preferences?.showBranchesInGraph ? filterRefs(chips, preferences?.graphBranchVisibility) : []}
+      {@const packed = packRefs(filteredRefs)}
+      <div class="refcell" class:selected={selected === commit.id} class:pending={commit.pending} class:stash={commit.stash} style:--lane-color={commit.pending ? "#f5b942" : commit.stash ? stashColor : tone(commit.lane)} role="presentation">
         {#if commit.stash}
-          <span class="label stash" title={commit.summary}>
+          <span class="label stash" title={commit.summary} oncontextmenu={(event) => { event.preventDefault(); onmenu?.(event, commit); }}>
             <span class="stash-dot"></span>
             <span class="name">{commit.stashId}</span>
           </span>
@@ -264,12 +292,13 @@
           </span>
         {:else if packed.shown}
           {@const target = isCurrentRef(packed.shown, current) ? "" : refTarget(packed.shown, branches)}
+          {@const wt = worktreeOf(packed.shown)}
           <svelte:element
             this={target || packed.extra.length ? "button" : "span"}
             type={target || packed.extra.length ? "button" : undefined}
-            class="label {packed.shown.kind}"
-            title={target ? `Cambiar a ${target}` : packed.shown.synced ? `${packed.shown.title} · origin/${packed.shown.label}` : packed.shown.title}
-            onclick={target ? () => onpick?.(target) : packed.extra.length ? (event) => openRefs(event, refChips(commit.refs)) : undefined}
+            class="label {packed.shown.kind}{wt ? " worktree" : ""}"
+            title={(target ? `Cambiar a ${target}` : packed.shown.synced ? `${packed.shown.title} · origin/${packed.shown.label}` : packed.shown.title) + (wt ? ` · worktree: ${wt}` : "")}
+            onclick={target ? () => onpick?.(target) : packed.extra.length ? (event) => openRefs(event, chips) : undefined}
             oncontextmenu={(event) => { event.preventDefault(); onmenu?.(event, commit); }}
             onmouseenter={() => onBranchHover(packed.shown.label)}
             onmouseleave={onBranchLeave}
@@ -281,14 +310,16 @@
             <span class="glyphs">
               {@render kindIcon(packed.shown.kind === "head" ? "local" : packed.shown.kind)}
               {#if packed.shown.synced}{@render kindIcon("remote")}{/if}
+              {#if wt}<span class="wt-glyph">{@render kindIcon("worktree")}</span>{/if}
             </span>
           </svelte:element>
         {/if}
         {#if packed.extra.length}
-          <button type="button" class="more" title="Ver etiquetas" onclick={(event) => openRefs(event, refChips(commit.refs))} oncontextmenu={(event) => { event.preventDefault(); onmenu?.(event, commit); }}>+{packed.extra.length}</button>
+          <button type="button" class="more" title="Ver etiquetas" onclick={(event) => openRefs(event, chips)} oncontextmenu={(event) => { event.preventDefault(); onmenu?.(event, commit); }}>+{packed.extra.length}</button>
         {/if}
       </div>
     {/each}
+    <div class="spacer" style:height="{(rows.length - viewEnd) * row}px"></div>
   </div>
   {/if}
   {#if fields.includes("graph")}
@@ -302,19 +333,20 @@
   </div>
   {:else}
   <svg {width} height={height} role="img" aria-label="Grafo de commits">
-    {#if rows.findIndex((commit) => commit.id === selected) >= 0}
-      <rect x="0" y={rows.findIndex((commit) => commit.id === selected) * row} {width} height={row} fill="#2a1c0c" />
+    {#if selectedIndex >= 0}
+      <rect x="0" y={selectedIndex * row} {width} height={row} fill="#2a1c0c" />
     {/if}
-    {#each rows as commit, index}
-      <rect x="0" y={index * row} {width} height={row} fill={commit.pending ? "#f5b942" : tone(commit.lane)} opacity={commit.pending ? "0.07" : "0.05"} />
+    {#each visible as commit, i (commit.id)}
+      {@const index = viewStart + i}
+      <rect x="0" y={index * row} {width} height={row} fill={commit.pending ? "#f5b942" : commit.stash ? stashColor : tone(commit.lane)} opacity={commit.pending ? "0.07" : "0.05"} />
     {/each}
     {#each rows as commit, index}
       {#each commit.parent_lanes as parentLane, parentIndex}
-        {@const parent = rows.findIndex((item) => item.id === commit.parents[parentIndex])}
-        {#if laneFits(commit.lane, fit) && laneFits(parentLane, fit)}
+        {@const parent = indexById.get(commit.parents[parentIndex]) ?? -1}
+        {#if laneFits(commit.lane, fit) && laneFits(parentLane, fit) && index < viewEnd && Math.max(parent, index) >= viewStart}
         <path
           d={edge(x(commit.lane), y(index), x(parentLane), parent >= 0 ? y(parent) : y(index) + row)}
-          stroke={commit.stash ? "#f5b942" : tone(parentLane)}
+          stroke={commit.stash ? stashColor : tone(parentLane)}
           stroke-width="3"
           stroke-linecap="round"
           stroke-dasharray={commit.stash ? "8 5" : undefined}
@@ -324,13 +356,16 @@
         {/if}
       {/each}
     {/each}
-    {#each rows as commit, index}
+    {#each visible as commit, i (commit.id)}
+      {@const index = viewStart + i}
       {#if laneFits(commit.lane, fit)}
+      {@const cx = x(commit.lane)}
+      {@const cy = y(index)}
       <g
         role="button"
         tabindex="0"
         onclick={() => { if (!commit.stash && (!commit.pending || commit.pendingCurrent)) onselect(commit); }}
-        oncontextmenu={(event) => { event.preventDefault(); if (!commit.pending && !commit.stash) onmenu?.(event, commit); }}
+        oncontextmenu={(event) => { event.preventDefault(); if (!commit.pending) onmenu?.(event, commit); }}
         onkeydown={(event) => event.key === "Enter" && !commit.stash && (!commit.pending || commit.pendingCurrent) && onselect(commit)}
       >
         {#if selected === commit.id}
@@ -339,11 +374,21 @@
         {#if commit.pending}
           <rect x={x(commit.lane) - 6} y={y(index) - 6} width="12" height="12" rx="2.5" fill="#f5b942" stroke={commit.pendingCurrent && pendingConflicts ? "#e85d4c" : "#0a0908"} stroke-width="2" />
         {:else if commit.stash}
-          <circle cx={x(commit.lane)} cy={y(index)} r="6" fill="#14110d" stroke="#f5b942" stroke-width="2.5" stroke-dasharray="3.5 2.5" />
+          <g>
+            <rect x={cx - 6} y={cy - 6} width="12" height="12" rx="2.5" fill="#14110d" stroke={stashColor} stroke-width="2" />
+            <path
+              d="M{cx - 3.75} {cy - 1.35}h7.5v5.1h-7.5zM{cx - 3.75} {cy - 1.35}l3.75-2.4 3.75 2.4M{cx} {cy - 3.75}v7.5"
+              fill="none"
+              stroke={stashColor}
+              stroke-width="1.3"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+          </g>
         {:else}
           <circle cx={x(commit.lane)} cy={y(index)} r={selected === commit.id ? 8 : 6} fill={tone(commit.lane)} stroke="#0a0908" stroke-width="2" />
         {/if}
-        {#if preferences?.showGhostBranch && hoverBranch && commit.refs?.some((ref) => ref.label === hoverBranch)}
+        {#if preferences?.showGhostBranch && hoverBranch && (chipsById.get(commit.id) || []).some((chip) => chip.label === hoverBranch)}
           <text x={x(commit.lane) + 15} y={y(index) - 8} font-size="10" fill={groupColors[preferences?.defaultGroupColor] || "#8c7b66"}>{hoverBranch}</text>
         {/if}
         {#if preferences?.showDescriptionInGraph === "always" && commit.description}
@@ -358,7 +403,8 @@
   {/if}
   {#each ["message", "author", "date", "hash"].filter((id) => fields.includes(id) && (preferences ? (id === "message" ? preferences.showMessageInGraph : id === "author" ? preferences.showAuthorInGraph : id === "date" ? preferences.showDateInGraph : true) : true)) as id (id)}
     <div class="rows">
-      {#each rows as commit (commit.id)}
+      <div class="spacer" style:height="{viewStart * row}px"></div>
+      {#each visible as commit (commit.id)}
         <button
           type="button"
           class="commit-row {id}"
@@ -366,11 +412,11 @@
           class:pending={commit.pending}
           class:stash={commit.stash}
           class:highlighted={isRowHighlighted(commit)}
-          style:--lane-color={commit.pending || commit.stash ? "#f5b942" : tone(commit.lane)}
+          style:--lane-color={commit.pending ? "#f5b942" : commit.stash ? stashColor : tone(commit.lane)}
           draggable={id === "message" && !commit.pending && !commit.stash}
           ondragstart={(event) => event.dataTransfer?.setData("text/plain", `commit:${commit.id}`)}
           onclick={() => { if (!commit.stash && (!commit.pending || commit.pendingCurrent)) onselect(commit); }}
-          oncontextmenu={(event) => { event.preventDefault(); if (!commit.pending && !commit.stash) onmenu?.(event, commit); }}
+          oncontextmenu={(event) => { event.preventDefault(); if (!commit.pending) onmenu?.(event, commit); }}
         >
           {#if id === "message"}<span class="summary">{commit.summary}</span>
           {:else if id === "author"}
@@ -388,6 +434,7 @@
           {/if}
         </button>
       {/each}
+      <div class="spacer" style:height="{(rows.length - viewEnd) * row}px"></div>
     </div>
   {/each}
   </div>
@@ -404,6 +451,9 @@
     {:else if kind === "tag"}
       <path d="M2.6 8.4 7.6 3.2h5v5L7.8 13a1.1 1.1 0 0 1-1.6 0L2.6 9.4a.8.8 0 0 1 0-1z" />
       <circle cx="10.4" cy="5.6" r="0.7" />
+    {:else if kind === "worktree"}
+      <path d="M3.2 2.4h7.6l2 2v9.2H3.2z" />
+      <path d="M10.8 2.4v2h2M5.6 13.2V7.8c0-1.3.9-2.2 2.6-2.2s2.6.9 2.6 2.2v5.4M8.2 13.2V10.6" />
     {:else}
       <circle cx="8" cy="8" r="2" /><circle cx="8" cy="8" r="5.2" />
     {/if}
@@ -417,6 +467,9 @@
         <button type="button" role="menuitem" aria-label="{chipKind(chip.kind)} {chip.label}" disabled={!refTarget(chip, branches)} onclick={() => chooseRef(chip)}>
           <span class="kind {chip.kind}" title={chipKind(chip.kind)}>{@render kindIcon(chip.kind)}</span>
           <span class="ref-name">{chip.display ?? chip.label}</span>
+          {#if worktreeOf(chip)}
+            <span class="kind worktree" title="Worktree: {worktreeOf(chip)}">{@render kindIcon("worktree")}</span>
+          {/if}
           {#if chip.synced}
             <span class="kind remote sync" title="Igual que origin/{chip.label}">{@render kindIcon("remote")}</span>
           {/if}
@@ -549,6 +602,10 @@
     white-space: nowrap;
   }
   .label.tag { color: #b7d36a; }
+  .label.head { color: #f4ede0; font-style: italic; }
+  .label.head .glyphs { color: #f4ede0; }
+  .label.remote { color: #93a7c4; }
+  .label.worktree { color: #c9a0e0; }
   .label.pending {
     color: #ffe7a3;
     font-style: italic;
@@ -568,7 +625,7 @@
     flex: none;
     width: 8px;
     height: 8px;
-    border-radius: 50%;
+    border-radius: 2px;
     border: 1.6px dashed #2ec8c0;
   }
   .commit-row.stash .summary { color: #9fd8d0; font-style: italic; }
@@ -581,19 +638,25 @@
     stroke-linecap: round;
     stroke-linejoin: round;
   }
+  .wt-glyph { display: inline-flex; color: #c9a0e0; }
   .mark { flex: none; color: #7dcfb6; }
   .more {
     flex: none;
     height: 18px;
-    padding: 0 6px;
+    padding: 0 7px;
     border-radius: 999px;
-    border: 1px solid #6a5030;
-    background: #1a140e;
-    color: #ffe7a3;
+    border: 1px solid #4a3d2c;
+    background: linear-gradient(180deg, #241c12, #171310);
+    color: #d8c9a8;
     font-family: "Fragment Mono", monospace;
     font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    cursor: pointer;
+    transition: border-color 0.15s, color 0.15s, transform 0.1s;
   }
-  .more:hover { border-color: #f5b942; }
+  .more:hover { border-color: #f5b942; color: #ffe7a3; }
+  .more:active { transform: scale(0.94); }
   .ref-back { position: fixed; inset: 0; z-index: 40; }
   .ref-menu {
     position: fixed;
@@ -633,6 +696,7 @@
   .kind.local { color: #1a1208; background: linear-gradient(180deg, #ffe7a3, #f5b942); }
   .kind.remote { color: #e8c56b; background: #14110d; border-color: #5c4630; }
   .kind.tag { color: #d5e39a; background: #1a2214; border-color: #4a5a30; }
+  .kind.worktree { color: #c9a0e0; background: #171226; border-color: #4a3d6b; }
   .kind.head { color: #ffe7a3; background: #1a1208; border-color: #f5b942; }
   .kind.sync, .tick { margin-left: auto; }
   .kind.sync + .tick { margin-left: 0; }
@@ -647,6 +711,7 @@
     font-size: 12px;
   }
   .body > svg { display: block; }
+  .spacer { flex: none; width: 100%; }
   .rows { min-width: 0; }
   .commit-row, .label, .more, .layout {
     box-sizing: border-box;

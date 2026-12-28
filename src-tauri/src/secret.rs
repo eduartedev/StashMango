@@ -101,12 +101,15 @@ pub fn credential_get(input: &str) -> Result<String, String> {
     let Some(host) = host else {
         return Ok(String::new());
     };
+    let protocol = protocol.unwrap_or_else(|| "https".into());
+    if protocol != "https" {
+        return Ok(String::new());
+    }
     let profile = std::env::var("STASHMANGO_PROFILE").unwrap_or_else(|_| "default".into());
     let Some(token) = read_token(&profile, &host)? else {
         return Ok(String::new());
     };
     let user = username.unwrap_or_else(|| "git".into());
-    let protocol = protocol.unwrap_or_else(|| "https".into());
     Ok(format!(
         "protocol={protocol}\nhost={host}\nusername={user}\npassword={token}\n"
     ))
@@ -136,5 +139,16 @@ mod tests {
         assert_eq!(err, "Ese servicio no está soportado.");
         assert!(!err.contains("evil"));
         assert_eq!(forge_host("github.com/oops").unwrap_err(), "El host no es válido.");
+    }
+
+    #[test]
+    fn credential_get_refuses_http_without_a_password() {
+        let http = credential_get("protocol=http\nhost=github.com\nusername=git\n").unwrap();
+        assert!(http.is_empty());
+        assert!(!http.contains("password="));
+        let ssh = credential_get("protocol=ssh\nhost=github.com\n").unwrap();
+        assert!(ssh.is_empty());
+        let no_host = credential_get("protocol=https\nusername=git\n").unwrap();
+        assert!(no_host.is_empty());
     }
 }

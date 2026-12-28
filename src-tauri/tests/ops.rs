@@ -3,6 +3,7 @@ use stashmango_lib::graph::{self, CommitNode};
 use stashmango_lib::ops;
 use stashmango_lib::pathcfg;
 use stashmango_lib::prs;
+use stashmango_lib::repo_trust;
 use stashmango_lib::secret;
 use stashmango_lib::store::{self, Profile};
 use std::fs;
@@ -11,6 +12,10 @@ use std::process::Command;
 use std::sync::Mutex;
 
 static HOME_LOCK: Mutex<()> = Mutex::new(());
+
+fn home_lock() -> std::sync::MutexGuard<'static, ()> {
+    HOME_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
 
 fn git() -> PathBuf {
     gitrun::on_path().expect("git en PATH")
@@ -133,7 +138,7 @@ fn stage_one_line() {
 
 #[test]
 fn commit_with_profile_does_not_change_config() {
-    let _lock = HOME_LOCK.lock().unwrap();
+    let _lock = home_lock();
     let (git, dir) = repo();
     let home = tempfile::tempdir().unwrap();
     // El mutex de estas pruebas evita la carrera que hace inseguro set_var.
@@ -222,6 +227,7 @@ fn hooks_fsmonitor_and_skip_live_in_the_repo() {
     assert!(!ops::set_fsmonitor(&git, dir.path(), false).unwrap().fsmonitor);
     let extra = tempfile::tempdir().unwrap();
     fs::write(extra.path().join("pre-commit"), "#!/bin/sh\nexit 0\n").unwrap();
+    repo_trust::set_trusted(dir.path(), true).unwrap();
     let named = ops::set_hooks_dir(&git, dir.path(), extra.path().to_str().unwrap()).unwrap();
     assert!(named.hooks.iter().any(|item| item == "pre-commit"));
     assert!(ops::set_hooks_dir(&git, dir.path(), "relativa").is_err());
@@ -279,7 +285,7 @@ fn stash_roundtrip() {
     let (git, dir) = repo();
     commit_file(&git, dir.path(), "a.txt", "uno\n", "init");
     fs::write(dir.path().join("a.txt"), "dos\n").unwrap();
-    ops::stash_push(&git, dir.path(), "guarda").unwrap();
+    ops::stash_push(&git, dir.path(), "guarda", false).unwrap();
     let text = fs::read_to_string(dir.path().join("a.txt")).unwrap();
     assert_eq!(text, "uno\n");
     ops::stash_pop(&git, dir.path()).unwrap();
@@ -292,9 +298,9 @@ fn stash_apply_pop_and_drop_target_the_entry() {
     let (git, dir) = repo();
     commit_file(&git, dir.path(), "a.txt", "base\n", "init");
     fs::write(dir.path().join("a.txt"), "primero\n").unwrap();
-    ops::stash_push(&git, dir.path(), "uno").unwrap();
+    ops::stash_push(&git, dir.path(), "uno", false).unwrap();
     fs::write(dir.path().join("a.txt"), "segundo\n").unwrap();
-    ops::stash_push(&git, dir.path(), "dos").unwrap();
+    ops::stash_push(&git, dir.path(), "dos", false).unwrap();
     assert_eq!(ops::stash_list(&git, dir.path()).unwrap().len(), 2);
     assert!(ops::stash_selector("stash@{0};rm").is_err());
     ops::stash_apply(&git, dir.path(), "stash@{1}").unwrap();
@@ -572,7 +578,7 @@ fn big_diff_hides_body_and_rejects_escape() {
 
 #[test]
 fn push_to_local_remote_without_token() {
-    let _lock = HOME_LOCK.lock().unwrap();
+    let _lock = home_lock();
     let (git, dir) = repo();
     commit_file(&git, dir.path(), "a.txt", "uno\n", "init");
     let bare = tempfile::tempdir().unwrap();
@@ -646,7 +652,7 @@ fn remote_parser_knows_the_three_forges() {
 
 #[test]
 fn default_profile_is_present_and_tokens_stay_out_of_the_file() {
-    let _lock = HOME_LOCK.lock().unwrap();
+    let _lock = home_lock();
     let home = tempfile::tempdir().unwrap();
     unsafe { std::env::set_var("STASHMANGO_HOME", home.path()); }
     let file = store::profiles().unwrap();
@@ -675,7 +681,7 @@ fn default_profile_is_present_and_tokens_stay_out_of_the_file() {
 
 #[test]
 fn layout_roundtrip_keeps_closed_columns() {
-    let _lock = HOME_LOCK.lock().unwrap();
+    let _lock = home_lock();
     let home = tempfile::tempdir().unwrap();
     unsafe { std::env::set_var("STASHMANGO_HOME", home.path()); }
     let fresh = store::layout().unwrap();
@@ -715,7 +721,7 @@ fn layout_roundtrip_keeps_closed_columns() {
 
 #[test]
 fn profile_roundtrip_has_no_token_field() {
-    let _lock = HOME_LOCK.lock().unwrap();
+    let _lock = home_lock();
     let home = tempfile::tempdir().unwrap();
     // El mutex de estas pruebas evita la carrera que hace inseguro set_var.
     unsafe { std::env::set_var("STASHMANGO_HOME", home.path()); }
@@ -733,7 +739,7 @@ fn profile_roundtrip_has_no_token_field() {
 
 #[test]
 fn templates_roundtrip_keeps_merge_text() {
-    let _lock = HOME_LOCK.lock().unwrap();
+    let _lock = home_lock();
     let home = tempfile::tempdir().unwrap();
     unsafe { std::env::set_var("STASHMANGO_HOME", home.path()); }
     let fresh = store::templates().unwrap();
@@ -845,4 +851,162 @@ fn replay_refuses_dirty_worktree() {
     );
     let now = gitrun::run_ok(&git, dir.path(), &["rev-parse", "HEAD"], &[], None).unwrap();
     assert_eq!(now.text().trim(), head);
+}
+
+#[test]
+fn replay_rolls_back_when_a_pick_conflicts() {
+    let (git, dir) = repo();
+    commit_file(&git, dir.path(), "a.txt", "base\n", "init");
+    let base = gitrun::run_ok(&git, dir.path(), &["rev-parse", "HEAD"], &[], None)
+        .unwrap()
+        .text()
+        .trim()
+        .to_string();
+    commit_file(&git, dir.path(), "a.txt", "A\n", "A");
+    let sha_a = gitrun::run_ok(&git, dir.path(), &["rev-parse", "HEAD"], &[], None)
+        .unwrap()
+        .text()
+        .trim()
+        .to_string();
+    run(&git, dir.path(), &["checkout", "-b", "otra", &base]);
+    commit_file(&git, dir.path(), "a.txt", "B\n", "B");
+    let sha_b = gitrun::run_ok(&git, dir.path(), &["rev-parse", "HEAD"], &[], None)
+        .unwrap()
+        .text()
+        .trim()
+        .to_string();
+    run(&git, dir.path(), &["checkout", "main"]);
+    let saved = gitrun::run_ok(&git, dir.path(), &["rev-parse", "HEAD"], &[], None)
+        .unwrap()
+        .text()
+        .trim()
+        .to_string();
+    assert_eq!(saved, sha_a);
+    let step = |sha: &str| ops::ReplayStep {
+        sha: sha.to_string(),
+        action: "pick".into(),
+        message: None,
+    };
+    let err = ops::replay(&git, dir.path(), &base, &[step(&sha_b), step(&sha_a)]).unwrap_err();
+    assert!(!err.is_empty());
+    let now = gitrun::run_ok(&git, dir.path(), &["rev-parse", "HEAD"], &[], None).unwrap();
+    assert_eq!(now.text().trim(), saved);
+    assert!(ops::status(&git, dir.path()).unwrap().is_empty());
+}
+
+#[test]
+fn amend_message_rolls_back_when_rewrite_fails() {
+    let (git, dir) = repo();
+    commit_file(&git, dir.path(), "a.txt", "uno\n", "primero");
+    let first = ops::head_sha(&git, dir.path()).unwrap();
+    commit_file(&git, dir.path(), "a.txt", "dos\n", "segundo");
+    let saved = ops::head_sha(&git, dir.path()).unwrap();
+    run(&git, dir.path(), &["config", "commit.gpgsign", "true"]);
+    run(&git, dir.path(), &["config", "gpg.program", "stashmango-gpg-missing"]);
+    repo_trust::set_trusted(dir.path(), true).unwrap();
+    assert!(ops::amend_message(&git, dir.path(), &first, "primero reescrito").is_err());
+    assert_eq!(ops::head_sha(&git, dir.path()).unwrap(), saved);
+    assert_eq!(fs::read_to_string(dir.path().join("a.txt")).unwrap(), "dos\n");
+    assert!(ops::status(&git, dir.path()).unwrap().is_empty());
+    let log = gitrun::run_ok(&git, dir.path(), &["log", "--format=%s"], &[], None).unwrap();
+    let text = log.text();
+    let subjects: Vec<&str> = text.lines().collect();
+    assert!(subjects.contains(&"primero"), "{subjects:?}");
+    assert!(!subjects.contains(&"primero reescrito"), "{subjects:?}");
+}
+
+#[test]
+fn check_branch_and_remote_reject_flag_like_names() {
+    let (git, dir) = repo();
+    for name in ["--abort", "--force", "-p"] {
+        assert!(ops::check_branch(&git, dir.path(), name).is_err(), "{name}");
+    }
+    for remote in ["--evil", "-p"] {
+        let err = ops::sync(&git, dir.path(), "push", None, None, None, Some(remote), true).unwrap_err();
+        assert!(err.contains("remoto"), "{err}");
+    }
+}
+
+#[test]
+fn relative_paths_reject_escape_and_dot_git() {
+    let (git, dir) = repo();
+    commit_file(&git, dir.path(), "a.txt", "x\n", "init");
+    for bad in ["../a.txt", "C:temp", ".git/config"] {
+        assert!(ops::stage_file(&git, dir.path(), bad, true).is_err(), "{bad}");
+    }
+    #[cfg(windows)]
+    {
+        assert!(ops::stage_file(&git, dir.path(), r"/Windows/win.ini", true).is_err());
+    }
+}
+
+#[test]
+fn remote_parser_rejects_spoofed_hosts() {
+    assert!(prs::parse_remote("https://evil.example?@github.com/o/r").is_none());
+    assert!(prs::parse_remote("https://evil.example#@github.com/o/r").is_none());
+}
+
+#[test]
+fn http_agent_does_not_follow_redirects() {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = stream.read(&mut buf);
+        let body = "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:9/\r\nContent-Length: 0\r\n\r\n";
+        let _ = stream.write_all(body.as_bytes());
+    });
+    let url = format!("http://127.0.0.1:{port}/");
+    let code = prs::probe_get(&url).unwrap();
+    assert_eq!(code, 302);
+}
+
+#[test]
+fn repo_trust_pins_until_accepted() {
+    let _lock = home_lock();
+    let home = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("STASHMANGO_HOME", home.path()); }
+    let (git, dir) = repo();
+    run(
+        &git,
+        dir.path(),
+        &["config", "--local", "core.sshCommand", "ssh"],
+    );
+    let risky = repo_trust::scan_risky_config(&git, dir.path()).unwrap();
+    assert!(!risky.is_empty(), "{risky:?}");
+    let opened = ops::open_repo(&git, dir.path()).unwrap();
+    assert!(!opened.risky_config.is_empty());
+    assert!(opened.needs_config_trust);
+    assert!(repo_trust::pins_active(&git, dir.path()).unwrap());
+    let pins = repo_trust::pin_args(&git, dir.path()).unwrap();
+    assert!(!pins.is_empty(), "{pins:?}");
+    repo_trust::set_trusted(dir.path(), true).unwrap();
+    assert!(!repo_trust::pins_active(&git, dir.path()).unwrap());
+    ops::set_repo_config_trusted(&git, dir.path(), true).unwrap();
+}
+
+#[test]
+fn init_rejects_destination_inside_work_tree() {
+    let (git, dir) = repo();
+    commit_file(&git, dir.path(), "a.txt", "x\n", "init");
+    let nested = dir.path().join("hijo");
+    fs::create_dir_all(&nested).unwrap();
+    let err = ops::init_repo(&git, nested.to_str().unwrap()).unwrap_err();
+    assert!(err.contains("work tree"), "{err}");
+}
+
+#[test]
+fn askpass_file_is_private_and_removed() {
+    let path = ops::write_askpass_file_for_test("secret").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+    assert!(path.exists());
+    fs::remove_file(&path).unwrap();
 }

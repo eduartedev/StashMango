@@ -40,17 +40,18 @@ impl GitOut {
     }
 }
 
-pub fn resolve() -> Git {
-    if let Some(bin) = on_path() {
-        return Git { bin, bundled: false };
-    }
-    if let Some(bin) = bundled_bin() {
-        return Git { bin, bundled: true };
-    }
-    Git {
-        bin: PathBuf::from(if cfg!(windows) { "git.exe" } else { "git" }),
-        bundled: false,
-    }
+pub fn resolve() -> Result<Git, String> {
+    let (bin, bundled) = if let Some(bin) = on_path() {
+        (bin, false)
+    } else if let Some(bin) = bundled_bin() {
+        (bin, true)
+    } else {
+        return Err("No se encontró git en el PATH ni una copia empaquetada.".into());
+    };
+    let bin = bin
+        .canonicalize()
+        .map_err(|e| format!("No se pudo resolver la ruta de git: {e}"))?;
+    Ok(Git { bin, bundled })
 }
 
 pub fn on_path() -> Option<PathBuf> {
@@ -137,11 +138,6 @@ fn run_timeout(
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("No se pudo arrancar git: {e}"))?;
-    if let Some(data) = stdin_data {
-        if let Some(mut sin) = child.stdin.take() {
-            sin.write_all(data).map_err(|e| e.to_string())?;
-        }
-    }
     let mut out_pipe = child.stdout.take();
     let mut err_pipe = child.stderr.take();
     let (out_tx, out_rx) = mpsc::channel();
@@ -160,6 +156,13 @@ fn run_timeout(
         }
         let _ = err_tx.send(buf);
     });
+    // Los pipes ya se vacían en hilos: escribir stdin aquí no puede
+    // bloquear aunque el hijo llene stdout/stderr mientras lee.
+    if let Some(data) = stdin_data {
+        if let Some(mut sin) = child.stdin.take() {
+            sin.write_all(data).map_err(|e| e.to_string())?;
+        }
+    }
     let deadline = Instant::now() + timeout;
     let status: ExitStatus = loop {
         match child.try_wait() {

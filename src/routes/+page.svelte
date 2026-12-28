@@ -106,6 +106,8 @@
   let serviceTokens = $state(emptyServiceTokens());
   let serviceSaved = $state(emptyServiceSaved());
   let autoFetchError = "";
+  let graphScrollTop = $state(0);
+  let graphViewport = $state(800);
 
   async function boot() {
     try {
@@ -250,6 +252,10 @@
     activePath = info.path;
   }
 
+  function askTrust(text, onAccept, onDecline) {
+    modal = { text, kind: "trust", action: onAccept, decline: onDecline };
+  }
+
   async function enterRepo(opened) {
     if (activePath) {
       drafts = { ...drafts, [activePath]: message };
@@ -260,6 +266,23 @@
     screen = "repo";
     homeForm = "";
     touchTab();
+    if (opened.needs_config_trust) {
+      const lines = (opened.risky_config || []).join("\n");
+      askTrust(
+        `Este repositorio tiene configuración local que puede ejecutar programas:\n\n${lines}\n\n¿Confiar y permitir que Git la use en este equipo?`,
+        async () => {
+          await fail(async () => {
+            info = await call("set_repo_config_trust", { trusted: true });
+            await loadRepo();
+          });
+        },
+        async () => {
+          await fail(async () => {
+            await call("set_repo_config_trust", { trusted: false });
+          });
+        },
+      );
+    }
     if (!same) {
       closedFolders = {};
       branchQuery = "";
@@ -363,6 +386,7 @@
 
   function onScroll(event) {
     const el = event.currentTarget;
+    graphScrollTop = el.scrollTop;
     if (el.scrollTop + el.clientHeight > el.scrollHeight - 40) more();
   }
 
@@ -507,16 +531,24 @@
   }
 
   function commitMenuItems(commit) {
+    if (commit?.stash) {
+      return [
+        { id: "stash-apply", label: "Apply", icon: "stash" },
+        { id: "stash-pop", label: "Pop", icon: "undo" },
+        { id: "stash-drop", label: "Quitar", icon: "close", danger: true },
+      ];
+    }
     const items = [
       { id: "copy-hash", label: "Copiar hash", icon: "copy" },
       { id: "copy-msg", label: "Copiar mensaje", icon: "copy" },
+      { id: "checkout", label: "Ir a este commit", icon: "switch" },
       { id: "branch", label: "Nueva rama aquí", icon: "plus" },
       { id: "tag", label: "Crear etiqueta aquí", icon: "folder" },
       { id: "cherry", label: "Cherry-pick", icon: "play" },
       { id: "reset", label: "Reset hard aquí", icon: "undo", danger: true },
     ];
     const current = info?.branch || "";
-    const chips = refChips(commit?.refs);
+    const chips = refChips(commit?.refs, branches);
     const namesFromRefs = chips.filter((chip) => chip.kind === "local" && chip.label !== "HEAD").map((chip) => chip.label);
     const namesFromMap = [...branchToSha.entries()].filter(([_, sha]) => sha === commit.id).map(([name]) => name);
     const names = [...new Set([...namesFromRefs, ...namesFromMap])];
@@ -535,6 +567,14 @@
     const commit = commitMenu?.commit;
     commitMenu = null;
     if (!commit) return;
+    if (commit.stash) {
+      if (id === "stash-apply" || id === "stash-pop") {
+        fail(() => runStash(id === "stash-apply" ? "apply" : "pop", commit.stashId));
+      } else if (id === "stash-drop") {
+        ask(`Quitar ${commit.stashId}.`, () => runStash("drop", commit.stashId));
+      }
+      return;
+    }
     const sep = id.indexOf(":");
     const action = sep < 0 ? id : id.slice(0, sep);
     const arg = sep < 0 ? "" : id.slice(sep + 1);
@@ -585,6 +625,13 @@
     if (id === "copy-msg") {
       await navigator.clipboard.writeText(commit.summary || "");
       notice = "Mensaje copiado";
+      return;
+    }
+    if (id === "checkout") {
+      ask(`¿Ir al commit ${commit.id.slice(0, 7)} (${commit.summary})? HEAD queda fuera de cualquier rama.`, async () => {
+        await call("checkout_commit", { sha: commit.id });
+        await loadRepo();
+      });
       return;
     }
     if (id === "branch") {
@@ -988,10 +1035,12 @@
   let branchToSha = $state(new Map());
   let branchSections = $derived(branchRows(branchRefs, closedFolders, { gitflow, query: branchQuery }));
   let stashList = $derived(stashRows(stashes));
+  let hasStashable = $derived((info?.files || []).some((file) => file.staged || file.unstaged));
+  let hasStaged = $derived((info?.files || []).some((file) => file.staged && !file.conflict));
 
-  async function saveStash() {
+  async function saveStash(staged = false) {
     const filled = (fillTemplate(templates.stash, workVars({ summary: message })) || message || "stash").replace(/\s+/g, " ").trim();
-    await call("stash_push", { message: filled });
+    await call("stash_push", { message: filled, staged });
     await loadRepo();
   }
 
@@ -1332,6 +1381,7 @@
       <button onclick={() => fail(() => doNetwork("fetch"))}>{@render icon("fetch")}{#if preferences.showToolbarLabels} Fetch{/if}</button>
       <button onclick={() => fail(() => doNetwork("pull"))}>{@render icon("pull")}{#if preferences.showToolbarLabels} Pull{/if}</button>
       <button class="primary" onclick={() => fail(() => doNetwork("push"))}>{@render icon("push")}{#if preferences.showToolbarLabels} Push{/if}</button>
+      <button onclick={() => fail(saveStash)} disabled={!hasStashable} title="Guardar todos los cambios en stash">{@render icon("stash")}{#if preferences.showToolbarLabels} Stash{/if}</button>
     </div>
   </header>
   {/if}
@@ -2036,7 +2086,7 @@
     </section>
   {:else if info}
     <div class="work" class:detail-shut={!columns.detail} style:--detail="{columns.detailWidth}px">
-      <main class="graph-wrap" class:stage-open={Boolean((conflict && !conflict.too_big) || diff)} onscroll={onScroll}>
+      <main class="graph-wrap" class:stage-open={Boolean((conflict && !conflict.too_big) || diff)} onscroll={onScroll} bind:clientHeight={graphViewport}>
         {#if conflict && !conflict.too_big}
           <div class="merge-stage">
             <div class="merge-head">
@@ -2136,6 +2186,8 @@
             {stashRefs}
             pendingConflicts={info.files.filter((file) => file.conflict).length}
             {preferences}
+            scrollTop={graphScrollTop}
+            viewportHeight={graphViewport}
           />
           {#if !done}<button onclick={more}>Más historial</button>{/if}
         {/if}
@@ -2198,7 +2250,10 @@
           {/each}
           <div class="commit-box">
             <textarea rows="3" placeholder="Mensaje del commit" bind:value={message}></textarea>
-            <button class="primary" disabled={!message.trim()} onclick={() => fail(async () => { const filled = fillTemplate(message, workVars()) || message.trim(); await call("commit", { message: filled }); message = fillTemplate(templates.commit, workVars()) || ""; await loadRepo(); })}>Commit</button>
+            <div class="commit-actions">
+              <button class="primary" disabled={!message.trim()} onclick={() => fail(async () => { const filled = fillTemplate(message, workVars()) || message.trim(); await call("commit", { message: filled }); message = fillTemplate(templates.commit, workVars()) || ""; await loadRepo(); })}>Commit</button>
+              <button type="button" disabled={!hasStaged} title="Guardar en stash solo los cambios añadidos al índice" onclick={() => fail(() => saveStash(true))}>Stash</button>
+            </div>
           </div>
         </div>
         {#if conflict?.too_big}
@@ -2344,8 +2399,13 @@
           <input class="modal-input" bind:value={modal.value} />
         {/if}
         <div class="actions">
-          <button onclick={() => (modal = null)}>Cancelar</button>
-          <button class="primary" onclick={() => { const m = modal; modal = null; fail(() => m.action(m.kind ? m.value : undefined)); }}>Confirmar</button>
+          {#if modal.kind === "trust"}
+            <button onclick={() => { const d = modal.decline; modal = null; if (d) fail(() => d()); }}>No confiar</button>
+            <button class="primary" onclick={() => { const m = modal; modal = null; fail(() => m.action()); }}>Confiar</button>
+          {:else}
+            <button onclick={() => (modal = null)}>Cancelar</button>
+            <button class="primary" onclick={() => { const m = modal; modal = null; fail(() => m.action(m.kind ? m.value : undefined)); }}>Confirmar</button>
+          {/if}
         </div>
       </div>
     </div>
@@ -2408,8 +2468,8 @@
       onclick={(event) => event.stopPropagation()}
       onkeydown={(event) => { if (event.key === "Escape") commitMenu = null; }}
     >
-      <p class="kicker">Commit</p>
-      <p class="context-name">{commitMenu.commit.id.slice(0, 7)} · {commitMenu.commit.summary}</p>
+      <p class="kicker">{commitMenu.commit.stash ? "Stash" : "Commit"}</p>
+      <p class="context-name">{commitMenu.commit.stash ? commitMenu.commit.stashId : commitMenu.commit.id.slice(0, 7)} · {commitMenu.commit.summary}</p>
       {#each commitMenuItems(commitMenu.commit) as item (item.id)}
         <button type="button" role="menuitem" class:danger={item.danger} onclick={() => runCommitAction(item.id)}>
           {@render icon(item.icon)}
