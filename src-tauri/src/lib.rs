@@ -80,6 +80,11 @@ fn recents() -> Result<Vec<store::Recent>, String> {
     store::recents()
 }
 
+#[tauri::command(async)]
+fn forget_recent(path: String) -> Result<(), String> {
+    store::forget(Path::new(&path))
+}
+
 fn enter_repo(app: &AppHandle, state: &AppState, info: ops::RepoInfo) -> Result<ops::RepoInfo, String> {
     let root = PathBuf::from(&info.path);
     store::remember(&root, &info.branch)?;
@@ -740,6 +745,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             open_repo,
             recents,
+            forget_recent,
             init_repo,
             clone_repo,
             layout,

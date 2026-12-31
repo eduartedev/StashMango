@@ -896,6 +896,7 @@ fn replay_rolls_back_when_a_pick_conflicts() {
 
 #[test]
 fn amend_message_rolls_back_when_rewrite_fails() {
+    let _lock = home_lock();
     let (git, dir) = repo();
     commit_file(&git, dir.path(), "a.txt", "uno\n", "primero");
     let first = ops::head_sha(&git, dir.path()).unwrap();
@@ -1009,4 +1010,72 @@ fn askpass_file_is_private_and_removed() {
     }
     assert!(path.exists());
     fs::remove_file(&path).unwrap();
+}
+
+#[test]
+fn forget_removes_only_that_recent() {
+    let _guard = home_lock();
+    let home = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("STASHMANGO_HOME", home.path()); }
+    let first = tempfile::tempdir().unwrap();
+    let second = tempfile::tempdir().unwrap();
+    store::remember(first.path(), "main").unwrap();
+    store::remember(second.path(), "dev").unwrap();
+    store::forget(first.path()).unwrap();
+    let list = store::recents().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].path, stored_path_key(second.path()));
+    assert_eq!(list[0].branch, "dev");
+    assert!(second.path().exists());
+}
+
+#[test]
+fn forget_unknown_path_is_noop() {
+    let _guard = home_lock();
+    let home = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("STASHMANGO_HOME", home.path()); }
+    let dir = tempfile::tempdir().unwrap();
+    store::remember(dir.path(), "main").unwrap();
+    store::forget(Path::new("C:/no/existe/este/repo")).unwrap();
+    assert_eq!(store::recents().unwrap().len(), 1);
+}
+
+#[test]
+fn forget_persists_across_reads() {
+    let _guard = home_lock();
+    let home = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("STASHMANGO_HOME", home.path()); }
+    let gone = tempfile::tempdir().unwrap();
+    let kept = tempfile::tempdir().unwrap();
+    store::remember(gone.path(), "main").unwrap();
+    store::remember(kept.path(), "main").unwrap();
+    store::forget(gone.path()).unwrap();
+    let json = fs::read_to_string(home.path().join("recents.json")).unwrap();
+    assert!(!json.contains(&gone.path().canonicalize().unwrap().to_string_lossy().to_string()));
+    let gone_text = stored_path_key(gone.path());
+    assert!(store::recents().unwrap().iter().all(|item| item.path != gone_text));
+    store::remember(gone.path(), "otra").unwrap();
+    assert_eq!(store::recents().unwrap().len(), 2);
+}
+
+#[test]
+fn remember_stores_path_without_verbatim_prefix() {
+    let _guard = home_lock();
+    let home = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("STASHMANGO_HOME", home.path()); }
+    let dir = tempfile::tempdir().unwrap();
+    store::remember(dir.path(), "main").unwrap();
+    let stored = store::recents().unwrap()[0].path.clone();
+    assert!(!stored.contains("?"), "{stored}");
+    assert!(!stored.contains('\\'), "{stored}");
+    let canonical = dir.path().canonicalize().unwrap();
+    let expected = canonical.to_string_lossy().replace('\\', "/");
+    let expected = expected.trim_start_matches("//?/").to_string();
+    assert_eq!(stored, expected);
+}
+
+fn stored_path_key(path: &Path) -> String {
+    let canon = path.canonicalize().unwrap();
+    let text = canon.to_string_lossy().replace('\\', "/");
+    text.trim_start_matches("//?/").to_string()
 }

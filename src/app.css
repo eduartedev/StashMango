@@ -1156,6 +1156,11 @@ button.brand:hover { border: none; color: var(--mango); background: #14110d; }
   border-color: #3a4a28;
   background: #1a2414;
 }
+.pill.open {
+  color: var(--mango-pale);
+  border-color: #4a3b2a;
+  background: #2c2418;
+}
 .service-field {
   grid-column: 1 / -1;
   display: flex;
@@ -1289,6 +1294,26 @@ h1 { font-size: 48px; line-height: 0.95; letter-spacing: -0.03em; margin-bottom:
 .card strong { font-family: Fraunces, serif; font-size: 22px; font-weight: 560; }
 .card small { color: var(--muted); font-family: "Fragment Mono", monospace; font-size: 11px; word-break: break-all; }
 .card:hover { border-color: var(--mango-deep); transform: translateY(-2px); }
+.card-wrap { position: relative; }
+.card-wrap .card { width: 100%; }
+.card-forget {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  width: 26px;
+  height: 26px;
+  display: grid;
+  place-items: center;
+  border-radius: 8px;
+  border: 1px solid #4a3b2a;
+  background: #241d15;
+  color: var(--muted);
+  cursor: pointer;
+}
+.card-forget:hover:not(:disabled) { color: #ff9d7a; border-color: #8a4a2a; }
+.card-forget:disabled { opacity: 0.45; cursor: not-allowed; border-style: dashed; }
+.card-forget .ico { width: 12px; height: 12px; }
+.load-more { display: flex; justify-content: center; margin-top: 18px; }
 @keyframes rise { from { opacity: 0; transform: translateY(12px); } to { opacity: 1; transform: none; } }
 
 .work { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) var(--detail, 360px); min-height: 0; gap: 0; }

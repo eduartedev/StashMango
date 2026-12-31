@@ -146,11 +146,19 @@ fn ensure() -> Result<PathBuf, String> {
 }
 
 fn normalize_path(path: &Path) -> Result<PathBuf, String> {
-    path.canonicalize().or_else(|_| {
+    let canon = path.canonicalize().or_else(|_| -> Result<PathBuf, String> {
         let text = path.to_string_lossy();
         let normalized = text.strip_prefix("\\\\?\\").unwrap_or(&text);
         Ok(PathBuf::from(normalized))
-    })
+    })?;
+    let mut text = canon.to_string_lossy().replace('\\', "/");
+    if let Some(rest) = text.strip_prefix("//?/") {
+        let bytes = rest.as_bytes();
+        if bytes.len() > 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic() {
+            text = rest.to_string();
+        }
+    }
+    Ok(PathBuf::from(text))
 }
 
 pub fn recents() -> Result<Vec<Recent>, String> {
@@ -181,6 +189,20 @@ pub fn remember(path: &Path, branch: &str) -> Result<(), String> {
         },
     );
     list.truncate(20);
+    let json = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?;
+    fs::write(dir.join("recents.json"), json).map_err(|e| e.to_string())
+}
+
+pub fn forget(path: &Path) -> Result<(), String> {
+    let normalized = normalize_path(path)?;
+    let path_text = normalized.to_string_lossy().to_string();
+    let mut list = recents()?;
+    let before = list.len();
+    list.retain(|item| item.path != path_text);
+    if list.len() == before {
+        return Ok(());
+    }
+    let dir = ensure()?;
     let json = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?;
     fs::write(dir.join("recents.json"), json).map_err(|e| e.to_string())
 }

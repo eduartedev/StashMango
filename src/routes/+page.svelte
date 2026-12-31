@@ -28,6 +28,7 @@
   import { fileFolder, fileName, groupWorkFiles } from "$lib/workFiles.js";
   import { placeRepoTab } from "$lib/repoTabs.js";
   import { sameWorktreePath, worktreeFolder, worktreeLabel } from "$lib/worktreeCard.js";
+  import { RECENTS_PAGE, canForget, hasMore, isRepoOpen, nextShown, visibleRecents } from "$lib/recents.js";
   import Graph from "$lib/Graph.svelte";
   import Merge from "$lib/Merge.svelte";
 
@@ -40,6 +41,9 @@
   let busyCount = $state(0);
   let showBusy = $state(false);
   let recents = $state([]);
+  let shownRecents = $state(RECENTS_PAGE);
+  let shownRepos = $derived(visibleRecents(recents, shownRecents));
+  let openPaths = $derived(tabs.map((tab) => tab.path));
   let tabs = $state([]);
   let activePath = $state("");
   let drafts = $state({});
@@ -306,6 +310,11 @@
       const opened = await call("open_repo", { path });
       await enterRepo(opened);
     });
+  }
+
+  async function forgetRecent(repo) {
+    await call("forget_recent", { path: repo.path });
+    recents = await call("recents");
   }
 
   function goHome() {
@@ -1689,14 +1698,31 @@
         </div>
       {/if}
       <div class="cards">
-        {#each recents as repo, index}
-          <button class="card" style="animation-delay: {index * 40}ms" onclick={() => choose(repo.path)}>
-            <strong>{repo.name}</strong>
-            <span class="pill">{repo.branch || "HEAD"}</span>
-            <small>{repo.path}</small>
-          </button>
+        {#each shownRepos as repo, index}
+          <div class="card-wrap">
+            <button class="card" style="animation-delay: {index * 40}ms" onclick={() => choose(repo.path)}>
+              <strong>{repo.name}</strong>
+              <span class="pill">{repo.branch || "HEAD"}</span>
+              {#if isRepoOpen(repo, openPaths)}
+                <span class="pill open">Abierto</span>
+              {/if}
+              <small>{repo.path}</small>
+            </button>
+            <button
+              class="card-forget"
+              disabled={!canForget(repo, openPaths)}
+              title={isRepoOpen(repo, openPaths) ? "Repo abierto" : "Quitar de recientes"}
+              aria-label="Quitar {repo.name} de recientes"
+              onclick={() => fail(() => forgetRecent(repo))}
+            >{@render icon("close")}</button>
+          </div>
         {/each}
       </div>
+      {#if hasMore(recents, shownRecents)}
+        <div class="load-more">
+          <button class="ghost" onclick={() => (shownRecents = nextShown(shownRecents))}>Cargar más</button>
+        </div>
+      {/if}
     </section>
   {:else if screen === "settings"}
     <section class="settings-screen">

@@ -12,7 +12,10 @@ export function worktreeLabel(tree) {
 }
 
 export function worktreePathKey(path) {
-  return String(path || "").replace(/\\/g, "/").replace(/\/+$/, "");
+  return String(path || "")
+    .replace(/^[/\\]{2}\?[/\\]/, "")
+    .replace(/\\/g, "/")
+    .replace(/\/+$/, "");
 }
 
 export function sameWorktreePath(left, right) {

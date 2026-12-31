@@ -27,6 +27,22 @@ Los instaladores quedan en `src-tauri/target/release/bundle/`. CI ejecuta `npm t
 - `src-tauri/tests/ops.rs`: tests del núcleo.
 - `src/lib/*.test.js`: tests de helpers.
 
+## Flujo de specs
+
+Todo cambio de comportamiento sigue spec → plan → tareas, todo dentro de una carpeta:
+
+```
+specs/spec_NNN_nombre_corto_accion/
+  spec.md    # Requisitos EARS (RF-n), fuera de alcance, criterios de finalización. Solo QUÉ y POR QUÉ.
+  plan.md    # Módulos, modelo de datos, decisiones justificadas (con alternativa descartada), estrategia de tests, cobertura RF.
+  task.md    # Lista de tareas ordenada (<30 min cada una), cada una con sus RF y una línea verificable "Hecho cuando:".
+```
+
+- Nombre de carpeta: `spec_NNN` + acción en snake_case inglés, p. ej. `spec_001_remove_from_recents`. Numeración secuencial.
+- Se escriben en este orden y no se escribe código antes de que exista `spec.md` (constitución 2).
+- `task.md` es el único archivo con checkboxes; se marcan las tareas al completarlas.
+- Documentos visibles en español; nombres de archivos y carpetas en inglés (constitución 6).
+
 ## Constitución (resumen)
 
 1. Stack: Tauri 2, Svelte 5, Rust estable y Git del sistema. Sin framework, base de datos ni runtime extra.

@@ -27,6 +27,22 @@ Installers land in `src-tauri/target/release/bundle/`. CI runs `npm test` and `c
 - `src-tauri/tests/ops.rs`: core tests.
 - `src/lib/*.test.js`: helper tests.
 
+## Specs workflow
+
+Every behavior change follows spec → plan → tasks, all inside one folder:
+
+```
+specs/spec_NNN_short_action_name/
+  spec.md    # EARS requirements (RF-n), out of scope, done criteria. WHAT and WHY only.
+  plan.md    # modules, data model, justified decisions (with rejected alternatives), test strategy, RF coverage.
+  task.md    # ordered task checklist (<30 min each), each with its RFs and a verifiable "Done when:" line.
+```
+
+- Folder name: `spec_NNN` + snake_case English action, e.g. `spec_001_remove_from_recents`. Number sequentially.
+- Write them in this order and do not write code before `spec.md` exists (constitution 2).
+- `task.md` is the only file with checkboxes; tick tasks as they complete.
+- User-facing docs stay in Spanish; file and folder names stay in English (constitution 6).
+
 ## Constitution (summary)
 
 1. Stack: Tauri 2, Svelte 5, stable Rust, system Git. No extra framework, database, or runtime.
