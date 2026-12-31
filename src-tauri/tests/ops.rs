@@ -1079,3 +1079,21 @@ fn stored_path_key(path: &Path) -> String {
     let text = canon.to_string_lossy().replace('\\', "/");
     text.trim_start_matches("//?/").to_string()
 }
+
+#[test]
+fn forget_reports_error_and_keeps_recent_when_write_fails() {
+    let _guard = home_lock();
+    let home = tempfile::tempdir().unwrap();
+    unsafe { std::env::set_var("STASHMANGO_HOME", home.path()); }
+    let dir = tempfile::tempdir().unwrap();
+    store::remember(dir.path(), "main").unwrap();
+    let file = home.path().join("recents.json");
+    let mut perms = fs::metadata(&file).unwrap().permissions();
+    perms.set_readonly(true);
+    fs::set_permissions(&file, perms.clone()).unwrap();
+    assert!(store::forget(dir.path()).is_err());
+    let mut writable = perms.clone();
+    writable.set_readonly(false);
+    fs::set_permissions(&file, writable).unwrap();
+    assert_eq!(store::recents().unwrap().len(), 1);
+}
