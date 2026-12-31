@@ -145,6 +145,14 @@ fn ensure() -> Result<PathBuf, String> {
     Ok(dir)
 }
 
+fn normalize_path(path: &Path) -> Result<PathBuf, String> {
+    path.canonicalize().or_else(|_| {
+        let text = path.to_string_lossy();
+        let normalized = text.strip_prefix("\\\\?\\").unwrap_or(&text);
+        Ok(PathBuf::from(normalized))
+    })
+}
+
 pub fn recents() -> Result<Vec<Recent>, String> {
     let path = data_dir().join("recents.json");
     if !path.exists() {
@@ -157,7 +165,8 @@ pub fn recents() -> Result<Vec<Recent>, String> {
 pub fn remember(path: &Path, branch: &str) -> Result<(), String> {
     let dir = ensure()?;
     let mut list = recents()?;
-    let path_text = path.to_string_lossy().to_string();
+    let normalized = normalize_path(path)?;
+    let path_text = normalized.to_string_lossy().to_string();
     list.retain(|item| item.path != path_text);
     let name = path
         .file_name()
@@ -242,7 +251,8 @@ pub fn delete_profile(id: &str) -> Result<ProfilesFile, String> {
 
 pub fn set_repo_profile(path: &Path, profile_id: Option<&str>) -> Result<(), String> {
     let mut file = profiles()?;
-    let path_text = path.to_string_lossy().to_string();
+    let normalized = normalize_path(path)?;
+    let path_text = normalized.to_string_lossy().to_string();
     file.repos.retain(|item| item.path != path_text);
     let id = profile_id.unwrap_or("");
     if !id.is_empty() && !file.profiles.iter().any(|item| item.id == id) {
@@ -435,7 +445,8 @@ pub fn save_templates(templates: &Templates) -> Result<Templates, String> {
 
 pub fn profile_for(path: &Path) -> Result<Option<Profile>, String> {
     let file = profiles()?;
-    let path_text = path.to_string_lossy().to_string();
+    let normalized = normalize_path(path)?;
+    let path_text = normalized.to_string_lossy().to_string();
     let Some(link) = file.repos.iter().find(|item| item.path == path_text) else {
         return Ok(file.profiles.into_iter().find(|item| item.id == DEFAULT_ID));
     };
